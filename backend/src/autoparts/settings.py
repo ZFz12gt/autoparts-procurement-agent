@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     # ---------- 提示词 ----------
     # 默认 backend/prompts。提示词是运维资产：改 md 重启进程即生效，不需要重新部署代码。
     prompts_dir: Path = BACKEND_ROOT / "prompts"
+    #: 操作手册目录（Skills）。空目录或缺失都只是「没有技能」，不影响启动。
+    skills_dir: Path = BACKEND_ROOT / "skills"
 
     # ---------- Harness ----------
     # 声明式流程配置：改这里不用改代码；写坏了会降级并打 ERROR 日志。
@@ -131,6 +133,7 @@ class Settings(BaseSettings):
             "erp_timeout_seconds": self.erp_timeout_seconds,
             "erp_max_retries": self.erp_max_retries,
             "prompts_dir": str(self.prompts_dir),
+            "skills_dir": str(self.skills_dir),
             "harness_config": str(self.harness_config),
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,

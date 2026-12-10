@@ -31,6 +31,7 @@ from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
+from ..agent.skills import build_skill_tool, index_prompt, load_skills
 from ..agent.subagents import build_delegate_tool
 from ..settings import Settings, get_settings
 from ..shared.errors import ConfigError
@@ -88,6 +89,11 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging(resolved.log_level)
         prompt = load_prompt(settings=resolved)
+        # 技能索引追加在系统提示末尾：只有名字和一句话，正文靠 load_skill 按需取
+        skills = load_skills(resolved.skills_dir)
+        skill_index = index_prompt(skills)
+        if skill_index:
+            prompt = f"{prompt}\n\n{skill_index}\n"
         logger.info(
             "starting: version=%s env=%s prompts=%s",
             __version__,
@@ -108,6 +114,8 @@ def create_app(
             # 没有工具就没有数据源：这时开分析子 Agent 只会让它凭印象编数字，
             # 所以降级模式下只保留交互工具（问用户要字段）。
             extras = [*interaction_tools(), *memory_tools(memory)]
+            if skills:
+                extras.append(build_skill_tool(skills))
             if tools:
                 extras.append(build_delegate_tool(tools, model=resolved_model))
             agent = build_agent(
@@ -128,12 +136,14 @@ def create_app(
                 agent=agent,
                 harness=harness,
                 memory=memory,
+                skills=skills,
                 reviewer=_make_reviewer(harness, resolved),
             )
             logger.info(
-                "ready: tools=%s harness=%s degraded=%s",
+                "ready: tools=%s harness=%s skills=%s degraded=%s",
                 len(tools),
                 harness.source,
+                len(skills),
                 harness.degraded,
             )
             yield

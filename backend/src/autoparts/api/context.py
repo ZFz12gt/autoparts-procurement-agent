@@ -20,6 +20,7 @@ from ..agent.harness.config import HarnessConfig
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.memory import MemoryStore
 from ..agent.runtime import AgentRuntime
+from ..agent.skills import Skill
 from ..shared.errors import InfrastructureError
 from .session import ConversationStore
 
@@ -36,6 +37,7 @@ class AppContext:
     agent: AgentRuntime
     harness: HarnessConfig
     memory: MemoryStore
+    skills: tuple[Skill, ...] = ()
     reviewer: ReviewGate | None = None
 
     @property
