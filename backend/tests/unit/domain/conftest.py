@@ -1,18 +1,27 @@
 """领域实体测试夹具。
 
-``make_part()`` / ``make_supplier()`` 的默认参数就是一份「合法数据」：
-测哪个字段就只覆盖哪个字段，其他字段永远合法，报错就一定能定位到被测字段。
+``make_xxx()`` 的默认参数就是一份「合法数据」：测哪个字段就只覆盖哪个字段，
+其他字段永远合法，报错就一定能定位到被测字段。
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
-from autoparts.domain.enums import BrandLevel, CreditRating, PartCategory, SupplierStatus
+from autoparts.domain.enums import (
+    BrandLevel,
+    CreditRating,
+    OrderStatus,
+    PartCategory,
+    SupplierStatus,
+)
+from autoparts.domain.inventory import Inventory
+from autoparts.domain.order import OrderDetail, PurchaseOrder
 from autoparts.domain.part import Part
 from autoparts.domain.supplier import Supplier
 
@@ -46,8 +55,37 @@ SUPPLIER_DEFAULTS: dict[str, Any] = {
     "lead_time_days": 7,
 }
 
+INVENTORY_DEFAULTS: dict[str, Any] = {
+    "id": 1,
+    "part_id": 1,
+    "part_name": "机油滤清器",
+    "quantity": 35,
+    "safe_stock": 50,
+    "warehouse_location": "A-01-03",
+    "batch_no": "B20260315-01",
+}
+
+DETAIL_DEFAULTS: dict[str, Any] = {
+    "part_id": 1,
+    "quantity": 10,
+    "unit_price": Decimal("25.50"),
+}
+
+ORDER_DEFAULTS: dict[str, Any] = {
+    "id": 1,
+    "order_number": "PO20260101001",
+    "details": (OrderDetail(**DETAIL_DEFAULTS),),
+    "status": OrderStatus.PENDING,
+    "create_by": "张伟",
+    "create_time": datetime(2026, 1, 1, 9, 0, tzinfo=UTC),
+    "expected_arrival_date": date(2026, 1, 10),
+}
+
 MakePart = Callable[..., Part]
 MakeSupplier = Callable[..., Supplier]
+MakeInventory = Callable[..., Inventory]
+MakeDetail = Callable[..., OrderDetail]
+MakeOrder = Callable[..., PurchaseOrder]
 
 
 @pytest.fixture
@@ -62,5 +100,29 @@ def make_part() -> MakePart:
 def make_supplier() -> MakeSupplier:
     def _make(**overrides: Any) -> Supplier:
         return Supplier(**{**SUPPLIER_DEFAULTS, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_inventory() -> MakeInventory:
+    def _make(**overrides: Any) -> Inventory:
+        return Inventory(**{**INVENTORY_DEFAULTS, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_detail() -> MakeDetail:
+    def _make(**overrides: Any) -> OrderDetail:
+        return OrderDetail(**{**DETAIL_DEFAULTS, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_order() -> MakeOrder:
+    def _make(**overrides: Any) -> PurchaseOrder:
+        return PurchaseOrder(**{**ORDER_DEFAULTS, **overrides})
 
     return _make

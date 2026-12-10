@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from autoparts.domain.enums import BrandLevel, CreditRating, PartCategory, SupplierStatus
+from autoparts.domain.enums import (
+    BrandLevel,
+    CreditRating,
+    OrderStatus,
+    PartCategory,
+    SupplierStatus,
+)
 from autoparts.domain.errors import DomainError
 
 # ---------------------------------------------------------------- SupplierStatus
@@ -100,3 +106,40 @@ def test_enum_values_match_erp_text() -> None:
     assert PartCategory.BRAKING.value == "制动系统"
     assert BrandLevel.OEM.value == "原厂件"
     assert int(SupplierStatus.ACTIVE) == 1
+
+
+# ---------------------------------------------------------------- OrderStatus
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(0, OrderStatus.PENDING), ("4", OrderStatus.COMPLETED), (2, OrderStatus.SHIPPED)],
+)
+def test_order_status_from_erp(raw: object, expected: OrderStatus) -> None:
+    assert OrderStatus.from_erp(raw) is expected
+
+
+@pytest.mark.parametrize("raw", [5, -1, 1.5, True, "已发货", None])
+def test_order_status_rejects_unknown(raw: object) -> None:
+    with pytest.raises(DomainError, match="订单状态取值非法"):
+        OrderStatus.from_erp(raw)
+
+
+def test_order_status_labels() -> None:
+    assert [status.label for status in OrderStatus] == [
+        "待审核",
+        "已审核",
+        "已发货",
+        "已收货",
+        "已完成",
+    ]
+
+
+def test_order_status_terminal_only_for_completed() -> None:
+    assert [status.is_terminal for status in OrderStatus] == [False, False, False, False, True]
+
+
+def test_order_status_allowed_next_is_single_step() -> None:
+    """状态机每一步只有一个后继：出现分叉就说明业务流程没定清楚。"""
+    for status in OrderStatus:
+        assert len(status.allowed_next) <= 1
