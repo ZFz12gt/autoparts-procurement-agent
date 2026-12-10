@@ -23,6 +23,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from .. import __version__
 from ..agent.harness.config import HarnessConfig, load_harness_config
+from ..agent.harness.forms import interaction_tools
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.llm import get_thinking_model
@@ -97,8 +98,9 @@ def create_app(
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
+            # 交互工具（补全表单）不依赖 ERP：MCP 挂了也照样能问用户要字段
             agent = build_agent(
-                tools,
+                [*tools, *interaction_tools()],
                 model=model,
                 prompt=prompt,
                 middlewares=build_middlewares(
