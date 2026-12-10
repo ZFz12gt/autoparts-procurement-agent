@@ -44,7 +44,7 @@
 
 ## Phase 3 · Agent 最小闭环
 
-- [ ] **C20** `feat(agent): LLM 工厂与参数策略`
+- [x] **C20** `feat(agent): LLM 工厂与参数策略`
 - [ ] **C21** `feat(agent): MCP 客户端接入`
 - [ ] **C22** `feat(agent): 最小 Agent 装配`
 - [ ] **C23** `feat(agent): 提示词外置为模板文件`
