@@ -49,6 +49,9 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
+# SSE 测试里刻意保留嵌套 async with：合并成一行之后既超行宽，也看不清
+# 「连上应用 → 发起流式请求」这两层生命周期的边界。
+"tests/integration/test_chat_stream.py" = ["SIM117"]
 "tests/**" = ["S101", "S104", "S105", "S106"]  # 测试里必然有假密钥与假监听地址
 "tasks.py" = ["S603", "S607"]  # 开发任务脚本需要调用本地工具
 

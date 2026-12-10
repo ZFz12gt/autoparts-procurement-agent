@@ -1,0 +1,100 @@
+"""SSE 事件编码。
+
+契约只有一条：每一帧都是 ``event: <名字>\\ndata: <一行 JSON>\\n\\n``。
+前端（和 curl）只认这个形状，所以编码集中在这一个文件里，路由里不许拼字符串——
+手拼 SSE 出错的样子是「浏览器一直等、什么都不显示」，极难定位。
+
+事件类型：
+| event | 何时发 | data |
+| --- | --- | --- |
+| start | 会话开始 | sessionId |
+| token | 模型吐字 | text |
+| tool_start | 开始调工具 | name, arguments |
+| tool_end | 工具返回 | name, ok, preview |
+| done | 正常结束 | sessionId, answer, toolCalls |
+| error | 流中断 | code, errorType, message, hint |
+
+错误也走事件而不是 HTTP 状态码：流已经开始了，此时改状态码没有意义
+（浏览器只会看到「响应体不合法」）。所以失败必须是一帧结构化的 error。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ..shared.errors import AppError
+
+__all__ = [
+    "done_event",
+    "encode",
+    "error_event",
+    "start_event",
+    "token_event",
+    "tool_end_event",
+    "tool_start_event",
+]
+
+#: 工具返回的预览长度：前端工具卡片只显示一小段，全文留在服务端日志里
+PREVIEW_LIMIT = 600
+
+
+def encode(event_name: str, data: dict[str, Any]) -> str:
+    """编码一帧。``ensure_ascii=False`` 让中文在 curl 里直接可读。"""
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event_name}\ndata: {payload}\n\n"
+
+
+def start_event(session_id: str) -> str:
+    return encode("start", {"sessionId": session_id})
+
+
+def token_event(text: str) -> str:
+    return encode("token", {"text": text})
+
+
+def tool_start_event(name: str, arguments: Any) -> str:
+    return encode("tool_start", {"name": name, "arguments": arguments})
+
+
+def tool_end_event(name: str, output: str) -> str:
+    """工具结果只发预览 + ok/errorType，前端据此画卡片（绿/黄/红）。"""
+    ok, error_type = _read_status(output)
+    return encode(
+        "tool_end",
+        {
+            "name": name,
+            "ok": ok,
+            "errorType": error_type,
+            "preview": output[:PREVIEW_LIMIT],
+            "truncated": len(output) > PREVIEW_LIMIT,
+        },
+    )
+
+
+def done_event(session_id: str, answer: str, tool_calls: int) -> str:
+    return encode("done", {"sessionId": session_id, "answer": answer, "toolCalls": tool_calls})
+
+
+def error_event(exc: AppError) -> str:
+    payload = exc.to_dict()
+    return encode(
+        "error",
+        {
+            "code": payload["code"],
+            "errorType": payload["error_type"],
+            "message": payload["message"],
+            "hint": payload.get("hint", ""),
+        },
+    )
+
+
+def _read_status(output: str) -> tuple[bool, str | None]:
+    """从工具返回的信封里读出 ok / error_type。读不出来就当成功（别吓用户）。"""
+    try:
+        payload = json.loads(output)
+    except (TypeError, ValueError):
+        return True, None
+    if not isinstance(payload, dict):
+        return True, None
+    return bool(payload.get("ok", True)), payload.get("error_type")

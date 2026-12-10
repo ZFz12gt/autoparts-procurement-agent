@@ -49,7 +49,7 @@
 - [x] **C22** `feat(agent): 最小 Agent 装配`
 - [x] **C23** `feat(agent): 提示词外置为模板文件`
 - [x] **C24** `feat(api): FastAPI 应用工厂与会话管理`
-- [ ] **C25** `feat(api): SSE 事件编码与流式对话`
+- [x] **C25** `feat(api): SSE 事件编码与流式对话`
 - [ ] **C26** `feat(api): 会话历史 CRUD`
 
 ## Phase 4 · Harness 四阶段与评审

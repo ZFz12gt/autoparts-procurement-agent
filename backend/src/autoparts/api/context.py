@@ -16,6 +16,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from langchain_core.tools import BaseTool
 
+from ..agent.runtime import AgentRuntime
 from ..shared.errors import InfrastructureError
 from .session import ConversationStore
 
@@ -29,6 +30,7 @@ class AppContext:
     tools: tuple[BaseTool, ...]
     prompt: str
     store: ConversationStore
+    agent: AgentRuntime
 
     @property
     def tools_ready(self) -> bool:

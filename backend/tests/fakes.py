@@ -6,12 +6,13 @@ langchain 的 FakeMessagesListChatModel 没实现，而 create_react_agent 一�
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
 __all__ = ["ScriptedChatModel"]
@@ -42,3 +43,35 @@ class ScriptedChatModel(BaseChatModel):
         self.calls.append(list(messages))
         index = min(len(self.calls) - 1, len(self.responses) - 1)
         return ChatResult(generations=[ChatGeneration(message=self.responses[index])])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        """切成两片吐出去，好让上层真的经历一次「流式」。"""
+        result = self._generate(messages, stop, run_manager, **kwargs)
+        message = result.generations[0].message
+        text = message.content if isinstance(message.content, str) else ""
+        if not text:
+            # 只有 tool_calls 的空消息：按 tool_call_chunks 的形态发出去
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": call["name"],
+                            "args": json.dumps(call["args"], ensure_ascii=False),
+                            "id": call["id"],
+                            "index": index,
+                        }
+                        for index, call in enumerate(message.tool_calls)
+                    ],
+                )
+            )
+            return
+        half = max(1, len(text) // 2)
+        for piece in (text[:half], text[half:]):
+            yield ChatGenerationChunk(message=AIMessageChunk(content=piece))

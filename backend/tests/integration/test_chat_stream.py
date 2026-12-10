@@ -1,0 +1,243 @@
+"""流式对话的集成测试。
+
+用真的 MCP 工具链 + 脚本化模型，读真的 SSE 帧。断言的重点是**顺序**：
+start → tool_start → tool_end → token… → done。前端就是靠这个顺序画卡片和逐字输出的，
+顺序错了界面会错乱，但 HTTP 状态码仍然是 200，所以只能在这里测。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+import pytest
+from fastmcp import FastMCP
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatResult
+
+from autoparts.api.app import create_app
+from autoparts.api.session import InMemoryConversationStore
+from autoparts.shared.errors import BusinessError
+from fakes import ScriptedChatModel
+
+
+@asynccontextmanager
+async def chat_client(
+    mcp_server: FastMCP,
+    model: Any,
+    *,
+    store: InMemoryConversationStore | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(
+        tool_source=mcp_server, model=model, store=store or InMemoryConversationStore()
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            yield client
+
+
+async def read_events(response: httpx.Response) -> list[tuple[str, dict[str, Any]]]:
+    """把 SSE 流拆成 [(事件名, data)]。"""
+    events: list[tuple[str, dict[str, Any]]] = []
+    name: str | None = None
+    import json
+
+    async for line in response.aiter_lines():
+        if line.startswith("event: "):
+            name = line.removeprefix("event: ")
+        elif line.startswith("data: ") and name:
+            events.append((name, json.loads(line.removeprefix("data: "))))
+            name = None
+    return events
+
+
+def names(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    return [name for name, _ in events]
+
+
+def talking_model(answer: str = "当前有 3 条低于安全库存。") -> ScriptedChatModel:
+    return ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "inventory_warning", "args": {}, "id": "call-1", "type": "tool_call"}
+                ],
+            ),
+            AIMessage(content=answer),
+        ]
+    )
+
+
+async def test_stream_order_covers_the_whole_turn(mcp_server: FastMCP) -> None:
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/event-stream")
+            events = await read_events(response)
+
+    assert names(events) == ["start", "tool_start", "tool_end", "token", "token", "done"]
+    assert events[1][1] == {"name": "inventory_warning", "arguments": {}}
+
+
+async def test_tokens_add_up_to_the_answer(mcp_server: FastMCP) -> None:
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    tokens = "".join(data["text"] for name, data in events if name == "token")
+    done = events[-1][1]
+    assert tokens == done["answer"]
+    assert done["toolCalls"] == 1
+
+
+async def test_tool_end_carries_the_real_envelope(mcp_server: FastMCP) -> None:
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    tool_end = next(data for name, data in events if name == "tool_end")
+    assert tool_end["ok"] is True
+    assert '"total":3' in str(tool_end["preview"])
+
+
+async def test_turn_is_persisted_to_the_session(mcp_server: FastMCP) -> None:
+    store = InMemoryConversationStore()
+    async with chat_client(mcp_server, talking_model(), store=store) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    session_id = events[0][1]["sessionId"]
+    session = store.get(str(session_id))
+    assert session is not None
+    assert [message.type for message in session.messages] == ["human", "ai"]
+    assert session.title == "查低库存"
+    # 中间的工具调用不落库：它会把下一次对话的上下文预算吃光
+    assert not any(message.type == "tool" for message in session.messages)
+
+
+async def test_second_turn_reuses_history(mcp_server: FastMCP) -> None:
+    model = talking_model()
+    store = InMemoryConversationStore()
+    async with chat_client(mcp_server, model, store=store) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as first:
+            session_id = (await read_events(first))[0][1]["sessionId"]
+        async with client.stream(
+            "POST", "/api/chat", json={"message": "那价格呢", "session_id": session_id}
+        ) as second:
+            assert second.status_code == 200
+
+    # 第二次请求时，模型看到的历史里应该有第一轮的问答
+    later = model.calls[-1]
+    assert any(_text(message) == "查低库存" for message in later[:-1])
+
+
+async def test_unknown_session_is_rejected_before_streaming(mcp_server: FastMCP) -> None:
+    """会话不存在时还没开始流，所以可以老老实实回 409/400，而不是发一帧 error。"""
+    async with chat_client(mcp_server, talking_model()) as client:
+        response = await client.post(
+            "/api/chat", json={"message": "查低库存", "session_id": "nope"}
+        )
+
+    assert response.status_code == 409  # business → 409（状态冲突），不是参数错
+    assert response.json()["error"]["error_type"] == "business"
+
+
+async def test_empty_message_is_rejected_by_schema(mcp_server: FastMCP) -> None:
+    async with chat_client(mcp_server, talking_model()) as client:
+        response = await client.post("/api/chat", json={"message": ""})
+
+    assert response.status_code == 422
+
+
+class BrokenModel(ScriptedChatModel):
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        raise RuntimeError("上游模型 502")
+
+
+class AppErrorModel(ScriptedChatModel):
+    """抛我们自己的异常：流里应该原样带上 error_type 与 hint，而不是变成「未知错误」。"""
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        raise BusinessError("调模型次数超限", hint="稍后再试或换一个会话")
+
+
+async def test_model_crash_becomes_an_error_event(mcp_server: FastMCP) -> None:
+    """流已经开始了：只能发一帧 error，不能改状态码。"""
+    async with chat_client(mcp_server, BrokenModel(responses=[AIMessage(content="x")])) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "在吗"}) as response:
+            assert response.status_code == 200
+            events = await read_events(response)
+
+    assert names(events) == ["start", "error"]
+    assert events[-1][1]["errorType"] == "system"
+    assert events[-1][1]["hint"]
+
+
+async def test_app_error_keeps_its_type_in_the_stream(mcp_server: FastMCP) -> None:
+    async with chat_client(
+        mcp_server, AppErrorModel(responses=[AIMessage(content="x")])
+    ) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "在吗"}) as response:
+            events = await read_events(response)
+
+    assert events[-1][0] == "error"
+    assert events[-1][1]["errorType"] == "business"
+    assert events[-1][1]["hint"] == "稍后再试或换一个会话"
+
+
+async def test_empty_answer_is_reported_instead_of_persisted(mcp_server: FastMCP) -> None:
+    """模型一个字都没吐：不要存一条空回答，那会让历史里出现空白气泡。"""
+    store = InMemoryConversationStore()
+    model = ScriptedChatModel(responses=[AIMessage(content="")])
+    async with chat_client(mcp_server, model, store=store) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "在吗"}) as response:
+            events = await read_events(response)
+
+    assert names(events) == ["start", "error"]
+    assert "没有给出回答" in str(events[-1][1]["message"])
+    assert all(summary.turn_count == 0 for summary in store.list())
+
+
+async def test_degraded_app_still_answers_without_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MCP 挂了：流照常，只是模型没有工具可用。"""
+    model = ScriptedChatModel(responses=[AIMessage(content="现在查不了库存，请稍后再试。")])
+    import functools
+
+    from autoparts.api import app as app_module
+
+    monkeypatch.setattr(
+        app_module,
+        "open_tools_or_empty",
+        functools.partial(app_module.open_tools_or_empty, retries=1, backoff=0),
+    )
+    app = create_app(tool_source="http://127.0.0.1:1/sse", model=model)
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+                events = await read_events(response)
+
+    assert names(events) == ["start", "token", "token", "done"]
+
+
+def _text(message: BaseMessage) -> str:
+    return message.content if isinstance(message.content, str) else str(message.content)

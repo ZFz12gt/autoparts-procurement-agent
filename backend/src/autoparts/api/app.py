@@ -16,15 +16,17 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
+from langchain_core.language_models import BaseChatModel
 
 from .. import __version__
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.prompts import available_prompts, load_prompt
+from ..agent.runtime import build_agent
 from ..settings import Settings, get_settings
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
 from .errors import install_error_handlers
-from .routers import health
+from .routers import chat, health
 from .session import ConversationStore, InMemoryConversationStore
 
 __all__ = ["create_app"]
@@ -37,8 +39,12 @@ def create_app(
     tool_source: MCPSource | None = None,
     store: ConversationStore | None = None,
     settings: Settings | None = None,
+    model: BaseChatModel | None = None,
 ) -> FastAPI:
-    """装配应用。三个参数都可注入，默认按配置取（生产路径）。"""
+    """装配应用。四个参数都可注入，默认按配置取（生产路径）。
+
+    ``model`` 是给测试用的：真模型要联网要密钥，而这里要验的是「流怎么走」。
+    """
     resolved = settings or get_settings()
     source: MCPSource = tool_source if tool_source is not None else resolved.mcp_sse_url
 
@@ -55,10 +61,14 @@ def create_app(
 
         async with AsyncExitStack() as stack:
             tools = await open_tools_or_empty(stack, source)
+            # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
+            # 按请求重画一张图纯属浪费。
+            agent = build_agent(tools, model=model, prompt=prompt)
             app.state.context = AppContext(
                 tools=tuple(tools),
                 prompt=prompt,
                 store=store or InMemoryConversationStore(),
+                agent=agent,
             )
             logger.info("ready: tools=%s", len(tools))
             yield
@@ -73,4 +83,5 @@ def create_app(
     )
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(chat.router)
     return app

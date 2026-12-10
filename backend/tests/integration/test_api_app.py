@@ -22,7 +22,8 @@ from autoparts.api.app import create_app
 from autoparts.api.errors import install_error_handlers
 from autoparts.api.session import InMemoryConversationStore
 from autoparts.settings import Settings
-from autoparts.shared.errors import BusinessError, ParamError
+from autoparts.shared.errors import BusinessError, ConfigError, ParamError
+from fakes import ScriptedChatModel
 
 
 @asynccontextmanager
@@ -35,9 +36,18 @@ async def make_client(
             yield client
 
 
+def quiet_model() -> ScriptedChatModel:
+    """不联网的假模型：这些用例验的是应用装配与健康检查，不是模型能力。"""
+    from langchain_core.messages import AIMessage
+
+    return ScriptedChatModel(responses=[AIMessage(content="ok")])
+
+
 @pytest.fixture
 async def client(mcp_server: FastMCP) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_app(tool_source=mcp_server, store=InMemoryConversationStore())
+    app = create_app(
+        tool_source=mcp_server, store=InMemoryConversationStore(), model=quiet_model()
+    )
     async with make_client(app) as ready:
         yield ready
 
@@ -66,7 +76,7 @@ async def test_degraded_app_is_ready_false_but_alive(
         "open_tools_or_empty",
         functools.partial(app_module.open_tools_or_empty, retries=1, backoff=0),
     )
-    app = create_app(tool_source="http://127.0.0.1:1/sse")
+    app = create_app(tool_source="http://127.0.0.1:1/sse", model=quiet_model())
 
     async with make_client(app) as client:
         assert (await client.get("/health")).status_code == 200
@@ -80,7 +90,7 @@ async def test_degraded_app_is_ready_false_but_alive(
 
 async def test_app_uses_injected_store(mcp_server: FastMCP) -> None:
     store = InMemoryConversationStore()
-    app = create_app(tool_source=mcp_server, store=store)
+    app = create_app(tool_source=mcp_server, store=store, model=quiet_model())
 
     async with make_client(app):
         context = app.state.context
@@ -92,11 +102,35 @@ async def test_app_uses_injected_store(mcp_server: FastMCP) -> None:
 
 async def test_missing_prompt_aborts_startup(tmp_path: Any) -> None:
     """没有提示词的 Agent 会把 ok=false 当空结果用：宁可起不来。"""
-    app = create_app(settings=Settings(prompts_dir=tmp_path / "missing"))
+    app = create_app(settings=Settings(prompts_dir=tmp_path / "missing"), model=quiet_model())
 
     with pytest.raises(Exception, match="提示词文件不存在"):
         async with make_client(app):
             pass
+
+
+async def test_missing_llm_key_aborts_startup(mcp_server: FastMCP) -> None:
+    """API 进程没有密钥就调不了模型：宁可起不来，也不要在第一条消息时 401。"""
+    app = create_app(tool_source=mcp_server)
+
+    with pytest.raises(ConfigError, match="DEEPSEEK_API_KEY"):
+        async with make_client(app):
+            pass
+
+
+async def test_route_without_lifespan_reports_503() -> None:
+    """lifespan 没跑完就有请求：算「依赖未就绪」，503 而不是 500。
+
+    这与「代码有 bug」不同：编排看到 503 会重试，看到 500 会认为是我写错了。
+    """
+    app = create_app(model=quiet_model())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as raw:
+        response = await raw.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["error_type"] == "system"
+    assert response.json()["error"]["hint"]
 
 
 async def test_unknown_route_is_404(client: httpx.AsyncClient) -> None:
