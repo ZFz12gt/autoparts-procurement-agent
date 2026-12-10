@@ -12,6 +12,7 @@ from ..settings import get_settings
 from .deps import Dependencies, get_dependencies
 from .diagnostics import register_diagnostics
 from .tools.part_tools import register_part_tools
+from .tools.supplier_tools import register_supplier_tools
 
 __all__ = ["SERVER_NAME", "create_server", "main"]
 
@@ -39,7 +40,8 @@ def create_server(dependencies: Dependencies | None = None) -> FastMCP:
 
     register_diagnostics(server, deps)
     register_part_tools(server, deps)
-    # C16-C18：供应商 / 库存 / 订单 工具依次在这里注册
+    register_supplier_tools(server, deps)
+    # C17-C18：库存 / 订单 工具依次在这里注册
 
     return server
 

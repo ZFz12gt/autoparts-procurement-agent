@@ -21,7 +21,7 @@ from .enums import OrderStatus, SupplierStatus
 from .inventory import Inventory
 from .order import OrderDetail, PurchaseOrder
 from .part import Part, PartDraft
-from .supplier import Supplier
+from .supplier import Supplier, SupplierDraft
 from .views import OrderLineView, OrderStatistics
 
 __all__ = [
@@ -59,7 +59,7 @@ class SupplierRepository(Protocol):
 
     async def page(self, query: PageQuery) -> Page[Supplier]: ...
 
-    async def create(self, supplier: Supplier) -> Supplier: ...
+    async def create(self, draft: SupplierDraft) -> Supplier: ...
 
     async def update_status(self, supplier_id: int, status: SupplierStatus) -> Supplier: ...
 

@@ -125,3 +125,46 @@ def test_three_risk_flags_stay_independent(make_supplier: MakeSupplier) -> None:
         status=SupplierStatus.INACTIVE, credit_rating=CreditRating.D, lead_time_days=60
     )
     assert (supplier.is_active, supplier.is_high_risk, supplier.is_slow) == (False, True, True)
+
+
+# ---------------------------------------------------------------- 草稿（未入库）
+
+
+def test_supplier_draft_has_no_id(make_supplier_draft: Any) -> None:
+    draft = make_supplier_draft()
+
+    assert not hasattr(draft, "id")
+    assert draft.name == "博世汽车部件"
+
+
+def test_supplier_draft_defaults_to_active() -> None:
+    """新建供应商默认「合作中」：先录进来、再走审批改状态，比反着来安全。"""
+    from autoparts.domain.supplier import SupplierDraft
+
+    assert SupplierDraft(name="临时供应商").status is SupplierStatus.ACTIVE
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"name": "  "}, "供应商名称"),
+        ({"phone": "abc"}, "联系电话"),
+        ({"lead_time_days": 200}, "交货周期"),
+        ({"credit_rating": "A+"}, "信用评级"),
+        ({"brand_level": "翻新件"}, "件等级"),
+        ({"status": 7}, "供应商状态"),
+    ],
+)
+def test_invalid_supplier_draft_is_rejected(
+    overrides: dict[str, Any], expected: str, make_supplier_draft: Any
+) -> None:
+    with pytest.raises(DomainError) as excinfo:
+        make_supplier_draft(**overrides)
+    assert expected in str(excinfo.value)
+
+
+def test_supplier_to_draft_roundtrip(make_supplier: Any) -> None:
+    supplier = make_supplier()
+
+    assert supplier.to_draft() == supplier.to_draft()
+    assert supplier.to_draft().name == supplier.name

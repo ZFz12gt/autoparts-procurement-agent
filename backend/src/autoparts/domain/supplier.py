@@ -7,13 +7,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from .enums import BrandLevel, CreditRating, SupplierStatus
 from .errors import DomainError
 from .validation import require_id, require_int, require_text
 
-__all__ = ["Supplier"]
+__all__ = ["MAX_LEAD_TIME_DAYS", "Supplier", "SupplierDraft"]
 
 #: 电话：手机号或座机，允许 + - ( ) 空格分隔。不做号段校验——这不是运营商系统。
 _PHONE = re.compile(r"^\+?[0-9][0-9\-() ]{5,24}$")
@@ -23,21 +23,22 @@ MAX_LEAD_TIME_DAYS = 120
 
 
 @dataclass(frozen=True, slots=True)
-class Supplier:
-    """供应商。值对象语义，与 Part 一致。"""
+class SupplierDraft:
+    """未入库的供应商。字段与 Supplier 完全一致，只少了 id（由 ERP 分配）。
 
-    id: int
+    同 PartDraft：字段规则只在这里写一次，Supplier 构造时借它拿归一化结果。
+    """
+
     name: str
-    status: SupplierStatus
-    credit_rating: CreditRating
-    contact_person: str
-    phone: str
-    supply_capacity: str
-    brand_level: BrandLevel
-    lead_time_days: int
+    status: SupplierStatus = SupplierStatus.ACTIVE
+    credit_rating: CreditRating = CreditRating.B
+    contact_person: str = "待补充"
+    phone: str = "0000000"
+    supply_capacity: str = "待评估"
+    brand_level: BrandLevel = BrandLevel.BRAND
+    lead_time_days: int = 7
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "id", require_id("供应商 id", self.id))
         object.__setattr__(self, "name", require_text("供应商名称", self.name, max_length=100))
         object.__setattr__(self, "status", SupplierStatus.from_erp(self.status))
         object.__setattr__(self, "credit_rating", CreditRating.from_erp(self.credit_rating))
@@ -61,6 +62,33 @@ class Supplier:
         if not _PHONE.match(text):
             raise DomainError(f"联系电话格式非法：{text!r}")
         return text
+
+#: SupplierDraft 的字段名（顺序固定）。Supplier 用它把归一化结果抄回来。
+_DRAFT_FIELDS: tuple[str, ...] = tuple(item.name for item in fields(SupplierDraft))
+
+
+@dataclass(frozen=True, slots=True)
+class Supplier:
+    """供应商。值对象语义，与 Part 一致。"""
+
+    id: int
+    name: str
+    status: SupplierStatus
+    credit_rating: CreditRating
+    contact_person: str
+    phone: str
+    supply_capacity: str
+    brand_level: BrandLevel
+    lead_time_days: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", require_id("供应商 id", self.id))
+        draft = self.to_draft()
+        for name in _DRAFT_FIELDS:
+            object.__setattr__(self, name, getattr(draft, name))
+
+    def to_draft(self) -> SupplierDraft:
+        return SupplierDraft(**{name: getattr(self, name) for name in _DRAFT_FIELDS})
 
     # ---------- 派生 ----------
     @property

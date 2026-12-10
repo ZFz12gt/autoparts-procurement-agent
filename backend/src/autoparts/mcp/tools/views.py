@@ -17,9 +17,10 @@ from decimal import Decimal
 from typing import Any
 
 from ...domain.part import Part
+from ...domain.supplier import Supplier
 from ...shared.pagination import Page
 
-__all__ = ["money_out", "page_view", "part_view"]
+__all__ = ["money_out", "page_view", "part_view", "supplier_view"]
 
 
 def money_out(value: Decimal) -> str:
@@ -47,6 +48,25 @@ def part_view(part: Part) -> dict[str, Any]:
         "description": part.description,
         # 派生值：采购决策真正看的两个数
         "grossMarginRate": str(part.gross_margin_rate),
+    }
+
+
+def supplier_view(supplier: Supplier) -> dict[str, Any]:
+    """信用等级、交期、件等级换成模型能直接判断的布尔值：让它自己比大小容易漏。"""
+    return {
+        "id": supplier.id,
+        "name": supplier.name,
+        "status": supplier.status.label,
+        "statusCode": int(supplier.status),
+        "creditRating": supplier.credit_rating.value,
+        "contactPerson": supplier.contact_person,
+        "phone": supplier.phone,
+        "supplyCapacity": supplier.supply_capacity,
+        "brandLevel": supplier.brand_level.value,
+        "leadTimeDays": supplier.lead_time_days,
+        "isHighRisk": supplier.is_high_risk,
+        "isSlow": supplier.is_slow,
+        "needsConfirmation": supplier.needs_confirmation,
     }
 
 

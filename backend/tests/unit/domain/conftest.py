@@ -23,7 +23,7 @@ from autoparts.domain.enums import (
 from autoparts.domain.inventory import Inventory
 from autoparts.domain.order import OrderDetail, PurchaseOrder
 from autoparts.domain.part import Part, PartDraft
-from autoparts.domain.supplier import Supplier
+from autoparts.domain.supplier import Supplier, SupplierDraft
 
 PART_DEFAULTS: dict[str, Any] = {
     "id": 1,
@@ -110,6 +110,16 @@ def make_part_draft() -> Callable[..., PartDraft]:
 def make_supplier() -> MakeSupplier:
     def _make(**overrides: Any) -> Supplier:
         return Supplier(**{**SUPPLIER_DEFAULTS, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_supplier_draft() -> Callable[..., SupplierDraft]:
+    draft_defaults = {key: value for key, value in SUPPLIER_DEFAULTS.items() if key != "id"}
+
+    def _make(**overrides: Any) -> SupplierDraft:
+        return SupplierDraft(**{**draft_defaults, **overrides})
 
     return _make
 

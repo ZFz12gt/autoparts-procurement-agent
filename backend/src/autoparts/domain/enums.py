@@ -55,6 +55,36 @@ class SupplierStatus(IntEnum):
             )
         )
 
+    @property
+    def label(self) -> str:
+        """中文说法，用于给模型/前端展示（``str(enum)`` 会输出 1，人看不懂）。"""
+        return "合作中" if self is SupplierStatus.ACTIVE else "已停用"
+
+    @classmethod
+    def from_label(cls, value: object) -> Self:
+        """人话 → 状态。模型说的是「停用」，ERP 里是 0，这个翻译只该有一份。
+
+        同时接受 0/1、以及 ``active`` / ``inactive``（英文工具链的常见输入）。
+        """
+        if isinstance(value, bool):
+            raise DomainError(f"供应商状态取值非法：{value!r}，不要用布尔值")
+        if isinstance(value, int) and value in (0, 1):
+            return cls(value)
+        if isinstance(value, str):
+            candidate = value.strip().lower()
+            for member, labels in _STATUS_LABELS.items():
+                if candidate in labels:
+                    return member
+        allowed = "、".join(sorted({"合作中", "已停用"}))
+        raise DomainError(f"供应商状态取值非法：{value!r}，只接受 {allowed}")
+
+
+#: 状态的中文/英文说法。放在枚举旁边：「停用」这个词归谁定义，答案应该只有一个。
+_STATUS_LABELS: dict[SupplierStatus, set[str]] = {
+    SupplierStatus.ACTIVE: {"合作中", "启用", "正常", "active", "1"},
+    SupplierStatus.INACTIVE: {"已停用", "停用", "终止合作", "inactive", "0"},
+}
+
 
 class CreditRating(StrEnum):
     """信用评级。C/D 视为高风险，采购前需人工确认。"""

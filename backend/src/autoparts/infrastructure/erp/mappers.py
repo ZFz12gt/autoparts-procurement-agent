@@ -27,7 +27,7 @@ from ...domain.errors import DomainError
 from ...domain.inventory import Inventory
 from ...domain.order import OrderDetail, PurchaseOrder
 from ...domain.part import Part, PartDraft
-from ...domain.supplier import Supplier
+from ...domain.supplier import Supplier, SupplierDraft
 from ...domain.views import OrderLineView, OrderStatistics
 from ...shared.errors import InfrastructureError
 from ...shared.pagination import Page, PageQuery
@@ -290,7 +290,7 @@ def part_to_payload(part: Part | PartDraft) -> dict[str, Any]:
     }
 
 
-def supplier_to_payload(supplier: Supplier) -> dict[str, Any]:
+def supplier_to_payload(supplier: Supplier | SupplierDraft) -> dict[str, Any]:
     return {
         "name": supplier.name,
         "status": int(supplier.status),

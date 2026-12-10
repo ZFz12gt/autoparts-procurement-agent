@@ -35,6 +35,37 @@ def test_supplier_status_rejects_unknown(raw: object) -> None:
         SupplierStatus.from_erp(raw)
 
 
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("合作中", SupplierStatus.ACTIVE),
+        (" 启用 ", SupplierStatus.ACTIVE),
+        ("active", SupplierStatus.ACTIVE),
+        ("已停用", SupplierStatus.INACTIVE),
+        ("停用", SupplierStatus.INACTIVE),
+        ("Inactive", SupplierStatus.INACTIVE),
+        (1, SupplierStatus.ACTIVE),
+        (0, SupplierStatus.INACTIVE),
+    ],
+)
+def test_supplier_status_from_label_accepts_human_words(
+    label: object, expected: SupplierStatus
+) -> None:
+    """模型说的是「停用」，ERP 里是 0；翻译只该在枚举里做一次。"""
+    assert SupplierStatus.from_label(label) is expected
+
+
+@pytest.mark.parametrize("label", ["暂停一下", "", None, True, 2, 1.5])
+def test_supplier_status_from_label_rejects_unknown(label: object) -> None:
+    with pytest.raises(DomainError, match="供应商状态取值非法"):
+        SupplierStatus.from_label(label)
+
+
+def test_supplier_status_label_is_chinese() -> None:
+    assert SupplierStatus.ACTIVE.label == "合作中"
+    assert SupplierStatus.INACTIVE.label == "已停用"
+
+
 # ---------------------------------------------------------------- CreditRating
 
 

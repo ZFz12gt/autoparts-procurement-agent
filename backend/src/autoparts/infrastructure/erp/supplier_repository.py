@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ...domain.enums import SupplierStatus
-from ...domain.supplier import Supplier
+from ...domain.supplier import Supplier, SupplierDraft
 from ...shared.pagination import Page, PageQuery
 from .base import get_or_none, unwrap
 from .client import ErpClient
@@ -31,9 +31,9 @@ class ErpSupplierRepository:
         )
         return to_page(unwrap(body), to_supplier, query)
 
-    async def create(self, supplier: Supplier) -> Supplier:
+    async def create(self, draft: SupplierDraft) -> Supplier:
         body = await self._client.post(
-            "/api/suppliers/create", payload=supplier_to_payload(supplier)
+            "/api/suppliers/create", payload=supplier_to_payload(draft)
         )
         return to_supplier(unwrap(body))
 
