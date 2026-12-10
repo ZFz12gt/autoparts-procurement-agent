@@ -21,6 +21,7 @@ from typing import Any
 from fastmcp import Client, FastMCP
 from langchain_core.tools import BaseTool, StructuredTool
 
+from ..shared.envelope import ToolResult, serialize
 from ..shared.errors import AppError, InfrastructureError
 from ..shared.log import get_logger
 from .mcp_schema import args_model_from_schema
@@ -110,7 +111,20 @@ def _wrap_tool(client: Client[Any], spec: Any) -> BaseTool:
     """把单个 MCP 工具包装成 LangChain 工具。返回值保持信封原文（JSON 字符串）。"""
 
     async def _call(**arguments: Any) -> str:
-        result = await client.call_tool(spec.name, arguments)
+        try:
+            result = await client.call_tool(spec.name, arguments)
+        except Exception as exc:
+            # 传输断了也要给模型一个它能读懂的回答：同一个信封、同一个 error_type 体系。
+            # 否则 ToolNode 会把异常直接抛穿整个回合，用户看到的是红色报错。
+            logger.warning("mcp tool %s failed: %s", spec.name, exc)
+            return serialize(
+                ToolResult.failure(
+                    InfrastructureError(
+                        f"工具 {spec.name} 调用失败：{exc}",
+                        hint="多半是 MCP Server 或 ERP 不可用：可重试一次，仍失败请告知用户",
+                    )
+                )
+            )
         return _text_of(result)
 
     return StructuredTool.from_function(

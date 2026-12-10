@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
-from fastmcp import Client
+from fastmcp import Client, FastMCP
 
 from autoparts.infrastructure.erp import ErpClient
 from autoparts.infrastructure.mock_erp.app import create_app
@@ -78,7 +78,13 @@ async def erp_http() -> AsyncIterator[httpx.AsyncClient]:
 
 
 @pytest.fixture
-async def mcp(erp_http: httpx.AsyncClient) -> AsyncIterator[McpSession]:
+async def mcp_server(erp_http: httpx.AsyncClient) -> FastMCP:
+    """配好仓储的 MCP Server 实例（还没连）。agent 侧要自己 open_tools。"""
     deps = build_dependencies(ErpClient("http://mock.erp", client=erp_http))
-    async with Client(create_server(deps)) as client:
+    return create_server(deps)
+
+
+@pytest.fixture
+async def mcp(mcp_server: FastMCP) -> AsyncIterator[McpSession]:
+    async with Client(mcp_server) as client:
         yield McpSession(client)

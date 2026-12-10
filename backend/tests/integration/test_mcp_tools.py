@@ -88,14 +88,22 @@ async def test_bad_argument_types_are_rejected_before_the_call(tools: list[BaseT
         await part_query.ainvoke({"id": "不是数字"})
 
 
-async def test_tools_are_bound_to_the_open_session() -> None:
-    """工具绑在会话上：``async with`` 退出后不能再用。这是不用全局缓存的原因。"""
+async def test_closed_session_becomes_a_failure_envelope() -> None:
+    """工具绑在会话上：``async with`` 退出后再调就是传输故障。
+
+    这种故障也不能抛穿——适配层把它转成 system 信封，模型看到「可重试一次」而不是
+    一个崩掉的回合。顺便钉住「不要做全局工具缓存」这个决定：缓存下来的工具会一直
+    处于这个状态，而且静默。
+    """
     server = await make_server()
     async with open_tools(server) as loaded:
         part_query = next(item for item in loaded if item.name == "part_query")
 
-    with pytest.raises(RuntimeError, match="not connected"):
-        await part_query.ainvoke({"id": 1})
+    payload = json.loads(await part_query.ainvoke({"id": 1}))
+
+    assert payload["ok"] is False
+    assert payload["error_type"] == "system"
+    assert "可重试一次" in payload["hint"]
 
 
 async def test_connect_failure_raises_infrastructure_error() -> None:
