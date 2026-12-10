@@ -7,22 +7,29 @@ monkeypatch 全局变量——那是测试污染的老来源。
 启动顺序有讲究：
 1. 配日志（后面所有步骤的失败都要能落日志）；
 2. 读提示词——**失败即退出**。没有提示词的 Agent 会把 ok=false 的信封当空结果用；
-3. 连 MCP——失败**不退出**，降级成无工具模式。ERP 挂了不该让整个服务起不来。
+3. 读 harness.yaml——失败**不退出**，降级用内置默认值（并在日志里说清哪里错了）；
+4. 连 MCP——失败**不退出**，降级成无工具模式。ERP 挂了不该让整个服务起不来。
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import BaseTool
 
 from .. import __version__
+from ..agent.harness.config import HarnessConfig, load_harness_config
+from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
+from ..agent.harness.review_gate import ReviewGate
+from ..agent.llm import get_thinking_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..settings import Settings, get_settings
+from ..shared.errors import ConfigError
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
 from .errors import install_error_handlers
@@ -31,7 +38,28 @@ from .session import ConversationStore, InMemoryConversationStore
 
 __all__ = ["create_app"]
 
+
+def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
+    """按名字取工具（预热只关心低库存这一个）。"""
+    return next((tool for tool in tools if tool.name == name), None)
+
+
 logger = get_logger(__name__)
+
+
+def _make_reviewer(harness: HarnessConfig, settings: Settings) -> ReviewGate:
+    """评审用「思考模型」，但**没有密钥不是错误**：评审退化成规则档继续服务。
+
+    这条决定和启动顺序里的「提示词缺失必须退出」是相反的，理由不同：
+    没有提示词 Agent 根本不会干活；没有评审模型只是少了一层保障。
+    """
+    grader = None
+    if harness.review.strategy != "rules":
+        try:
+            grader = get_thinking_model(settings)
+        except ConfigError as exc:
+            logger.warning("评审模型不可用，评审退化为规则档：%s", exc.message)
+    return ReviewGate(harness, grader=grader)
 
 
 def create_app(
@@ -60,17 +88,32 @@ def create_app(
         )
 
         async with AsyncExitStack() as stack:
+            harness = load_harness_config(settings=resolved)
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
-            agent = build_agent(tools, model=model, prompt=prompt)
+            agent = build_agent(
+                tools,
+                model=model,
+                prompt=prompt,
+                middlewares=build_middlewares(
+                    harness, warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning"))
+                ),
+            )
             app.state.context = AppContext(
                 tools=tuple(tools),
                 prompt=prompt,
                 store=store or InMemoryConversationStore(),
                 agent=agent,
+                harness=harness,
+                reviewer=_make_reviewer(harness, resolved),
             )
-            logger.info("ready: tools=%s", len(tools))
+            logger.info(
+                "ready: tools=%s harness=%s degraded=%s",
+                len(tools),
+                harness.source,
+                harness.degraded,
+            )
             yield
 
         logger.info("stopped")

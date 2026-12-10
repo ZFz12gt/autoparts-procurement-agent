@@ -1,8 +1,8 @@
-"""最小 Agent 装配：模型 + 23 个工具 + 系统提示词（prompts/main.md），没有任何中间件。
+"""Agent 装配：模型 + 工具 + 系统提示词 + 中间件。
 
-这一版故意保持最小：先确认「模型会不会真的去调工具、调用结果能不能回到它手里」，
-再往上叠四阶段状态机、评审、审批。反过来做的话，出问题时你分不清是 Harness 错了
-还是 Agent 根本没跑通。
+``create_agent`` 只画一张图：模型 → 工具 → 再模型，直到没有工具调用。四阶段、上下文注入、
+记忆预热全部以中间件形式挂在钩子上（见 ``harness/middlewares.py``），主循环一行不改——
+这正是当初选 ``create_agent`` 而不是手写循环的原因。
 
 用 langchain 的 ``create_agent``（底层是 langgraph）而不是自己写循环：工具调用→回填→
 再调用的循环看着简单，但「模型一次要求调 3 个工具」「工具抛异常」「没有工具可用」这些
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
@@ -42,13 +43,15 @@ def build_agent(
     *,
     model: BaseChatModel | None = None,
     prompt: str | None = None,
+    middlewares: Sequence[AgentMiddleware] = (),
 ) -> AgentRuntime:
-    """装配 Agent。模型与提示词都可注入（测试用），默认取配置与 prompts/main.md。"""
+    """装配 Agent。模型/提示词/中间件都可注入（测试用），默认取配置与 prompts/main.md。"""
     resolved = model or get_tool_model()
     graph = create_agent(
         resolved,
         list(tools),
         system_prompt=prompt if prompt is not None else load_prompt(),
+        middleware=list(middlewares),
         name="autoparts-agent",
     )
     return AgentRuntime(graph=graph, tools=tuple(tools))

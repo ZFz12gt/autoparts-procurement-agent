@@ -12,6 +12,7 @@
 | tool_start | 开始调工具 | name, arguments |
 | tool_end | 工具返回 | name, ok, preview |
 | phase | 阶段变化 | phase, label |
+| review | 评审结论 | verdict, reason, attempt |
 | done | 正常结束 | sessionId, answer, toolCalls |
 | error | 流中断 | code, errorType, message, hint |
 
@@ -31,6 +32,7 @@ __all__ = [
     "encode",
     "error_event",
     "phase_event",
+    "review_event",
     "start_event",
     "token_event",
     "tool_end_event",
@@ -54,6 +56,11 @@ def start_event(session_id: str) -> str:
 def phase_event(phase: str, label: str) -> str:
     """阶段变化。前端据此画进度条：四段里点亮当前这一段。"""
     return encode("phase", {"phase": phase, "label": label})
+
+
+def review_event(verdict: str, reason: str, attempt: int) -> str:
+    """评审结论。打回时前端把原因显示出来，用户才知道为什么又生成了一遍。"""
+    return encode("review", {"verdict": verdict, "reason": reason, "attempt": attempt})
 
 
 def token_event(text: str) -> str:

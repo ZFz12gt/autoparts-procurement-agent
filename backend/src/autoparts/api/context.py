@@ -16,6 +16,8 @@ from typing import Annotated
 from fastapi import Depends, Request
 from langchain_core.tools import BaseTool
 
+from ..agent.harness.config import HarnessConfig
+from ..agent.harness.review_gate import ReviewGate
 from ..agent.runtime import AgentRuntime
 from ..shared.errors import InfrastructureError
 from .session import ConversationStore
@@ -31,6 +33,8 @@ class AppContext:
     prompt: str
     store: ConversationStore
     agent: AgentRuntime
+    harness: HarnessConfig
+    reviewer: ReviewGate | None = None
 
     @property
     def tools_ready(self) -> bool:

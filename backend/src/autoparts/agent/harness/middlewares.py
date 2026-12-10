@@ -1,0 +1,234 @@
+"""Harness 中间件：把阶段、上下文、记忆预热挂到 Agent 的各个钩子上。
+
+三个中间件，各管一件事：
+
+- ``HarnessPhaseMiddleware``：把阶段写进 state（planning/executing/reviewing/result）。
+  阶段是**结构化状态**，不是模型嘴里的一句「我正在规划」——前端进度条、评审门的触发都
+  读它。每次钩子都从 state 重建状态机，不在中间件实例上存字段：实例是跨请求共享的，
+  存字段就是并发 bug。
+- ``ContextInjectionMiddleware``：注入运行期事实（今天是几号、当前任务类型）。
+  「上个月采购了多少」这类问题，模型不知道今天日期就只能瞎猜。
+- ``WarmMemoryMiddleware``：回合开始前预取一次「低库存摘要」这类常用事实，
+  省掉模型的第一轮工具调用。预取失败一律跳过——预热是优化，不是前置条件。
+
+顺序是有讲究的：上下文在最前（模型第一眼就该看到日期），预热其次（事实在上下文之后），
+阶段最后（它要观察到最终状态）。顺序有单测守着，见 ``build_middlewares``。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import date
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.tools import BaseTool
+
+from ...shared.errors import AppError, BusinessError
+from ...shared.log import get_logger
+from .config import HarnessConfig
+from .phases import PHASE_LABELS, Phase, PhaseMachine
+from .router import RouteDecision, route
+
+__all__ = [
+    "ContextInjectionMiddleware",
+    "HarnessPhaseMiddleware",
+    "MemoryProvider",
+    "WarmMemoryMiddleware",
+    "build_middlewares",
+    "warm_memory_from_tool",
+]
+
+logger = get_logger(__name__)
+
+#: 记忆预热的数据源：返回一段可直接塞进上下文的摘要，失败则跳过。
+MemoryProvider = Callable[[], Awaitable[str]]
+
+
+class HarnessState(AgentState):
+    """中间件往图状态里加字段，必须在 schema 里声明，否则写入即丢失（静默）。
+
+    这个坑踩过一次：没声明 ``phase`` 时，before_agent 的返回值被丢掉，
+    before_model 拿到的仍是空状态，于是每次钩子都从「未开始」出发、非法迁移一路告警。
+    """
+
+    phase: str
+    phase_label: str
+
+
+class HarnessPhaseMiddleware(AgentMiddleware):
+    """维护阶段状态。所有迁移都是 best-effort：阶段错了不该打断用户的问题。"""
+
+    state_schema = HarnessState
+
+    def __init__(self, config: HarnessConfig, *, today: Callable[[], date] = date.today) -> None:
+        super().__init__()
+        self._config = config
+        self._today = today
+
+    # ---------- 钩子 ----------
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return self._advance(state, Phase.PLANNING)
+
+    def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return self._advance(state, Phase.EXECUTING)
+
+    def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        if _has_pending_tool_calls(state):
+            return None  # 还要继续调工具，仍处于执行阶段
+        target = Phase.REVIEWING if _needs_review(state, self._config) else Phase.RESULT
+        return self._advance(state, target)
+
+    def after_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        return self._advance(state, Phase.RESULT)
+
+    # ---------- 内部 ----------
+    def _advance(self, state: Any, target: Phase) -> dict[str, Any] | None:
+        machine = _machine_of(state)
+        try:
+            phase = machine.advance(target)
+        except AppError as exc:
+            # 阶段只是可观测性：一次非法迁移不该让用户的提问失败
+            logger.warning("跳过阶段迁移：%s", exc.message)
+            return None
+        if state.get("phase") == phase.value:
+            return None  # 阶段没变：不必重复发事件
+        return {
+            "phase": phase.value,
+            "phase_label": self._config.labels.get(phase, PHASE_LABELS[phase]),
+        }
+
+
+class ContextInjectionMiddleware(AgentMiddleware):
+    """注入运行期事实。只在回合开始时注入一次，避免每轮都往历史里塞重复内容。"""
+
+    def __init__(
+        self, config: HarnessConfig, *, today: Callable[[], date] = date.today
+    ) -> None:
+        super().__init__()
+        self._config = config
+        self._today = today
+
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        if _already_injected(state, tag="[运行上下文]"):
+            return None
+        return {"messages": [SystemMessage(content=self.note(state))]}
+
+    def note(self, state: Any) -> str:
+        decision = _decision_of(state, self._config)
+        lines = [
+            "[运行上下文]",
+            f"今天是 {self._today().isoformat()}（涉及「本月/上个月/最近」时以它为准）。",
+            f"本轮任务类型：{decision.task_type.value}（{decision.reason}）。",
+            "数字必须来自工具返回；工具失败时读 hint 再决定下一步。",
+        ]
+        return "\n".join(lines)
+
+
+class WarmMemoryMiddleware(AgentMiddleware):
+    """回合开始前预取一次常用事实（如低库存摘要），失败就跳过。"""
+
+    def __init__(self, provider: MemoryProvider, *, tag: str = "[预热事实]") -> None:
+        super().__init__()
+        self._provider = provider
+        self._tag = tag
+
+    async def abefore_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        if _already_injected(state, tag=self._tag):
+            return None
+        try:
+            summary = await self._provider()
+        except AppError as exc:
+            logger.warning("记忆预热失败，跳过：%s", exc.message)
+            return None
+        except Exception as exc:
+            logger.warning("记忆预热异常，跳过：%s", exc)
+            return None
+
+        text = summary.strip()
+        if not text:
+            return None
+        return {"messages": [SystemMessage(content=f"{self._tag}\n{text}")]}
+
+
+def build_middlewares(
+    config: HarnessConfig,
+    *,
+    warm_memory: MemoryProvider | None = None,
+    today: Callable[[], date] = date.today,
+) -> list[AgentMiddleware]:
+    """装配中间件。**顺序即执行顺序**：上下文 → 预热 → 阶段。"""
+    middlewares: list[AgentMiddleware] = [
+        ContextInjectionMiddleware(config, today=today),
+    ]
+    if warm_memory is not None:
+        middlewares.append(WarmMemoryMiddleware(warm_memory))
+    middlewares.append(HarnessPhaseMiddleware(config, today=today))
+    return middlewares
+
+
+def warm_memory_from_tool(tool: BaseTool | None) -> MemoryProvider | None:
+    """把「低库存」工具变成预热数据源。没有这个工具（降级模式）就不预热。"""
+    if tool is None:
+        return None
+
+    async def _provide() -> str:
+        # callbacks=[]：预热是我们自己发起的，不该冒充成「模型调用的工具」——
+        # 否则前端会多出一张工具卡片、toolCalls 也会多算一次。
+        raw = await tool.ainvoke({}, config={"callbacks": []})
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise BusinessError("预热工具返回失败")
+        data = payload.get("data") or {}
+        return (
+            f"当前低于安全库存的批次 {data.get('total', 0)} 条，"
+            f"合计缺口 {data.get('totalShortage', 0)} 件。"
+            "用户问「有哪些缺货 / 要补什么」时可直接引用，但具体数量请再核实。"
+        )
+
+    return _provide
+
+
+# ---------------------------------------------------------------- 工具函数
+
+
+def _machine_of(state: Any) -> PhaseMachine:
+    raw = state.get("phase") if isinstance(state, dict) else None
+    try:
+        phase = Phase(raw) if raw else None
+    except ValueError:  # pragma: no cover - 只可能是脏 state
+        phase = None
+    return PhaseMachine(phase=phase, history=[])
+
+
+def _messages_of(state: Any) -> Sequence[BaseMessage]:
+    return state.get("messages", ()) if isinstance(state, dict) else ()
+
+
+def _decision_of(state: Any, config: HarnessConfig) -> RouteDecision:
+    for message in _messages_of(state):
+        if isinstance(message, HumanMessage) and isinstance(message.content, str):
+            return route(message.content, config)
+    return route("", config)
+
+
+def _needs_review(state: Any, config: HarnessConfig) -> bool:
+    return _decision_of(state, config).should_review
+
+
+def _has_pending_tool_calls(state: Any) -> bool:
+    for message in reversed(_messages_of(state)):
+        if isinstance(message, AIMessage):
+            return bool(message.tool_calls)
+    return False
+
+
+def _already_injected(state: Any, *, tag: str) -> bool:
+    return any(
+        isinstance(message, SystemMessage)
+        and isinstance(message.content, str)
+        and message.content.startswith(tag)
+        for message in _messages_of(state)
+    )

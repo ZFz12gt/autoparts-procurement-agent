@@ -58,7 +58,7 @@
 - [x] **C28** `feat(agent): 声明式 Harness 配置加载`
 - [x] **C29** `feat(agent): 任务类型路由`
 - [x] **C30** `feat(agent): Rubric 评审中间件`
-- [ ] **C31** `feat(agent): 上下文注入与记忆预热中间件`
+- [x] **C31** `feat(agent): 上下文注入与记忆预热中间件`
 
 ## Phase 5 · HITL 人工审批
 

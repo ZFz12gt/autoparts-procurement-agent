@@ -3,6 +3,9 @@
 用真的 MCP 工具链 + 脚本化模型，读真的 SSE 帧。断言的重点是**顺序**：
 start → tool_start → tool_end → token… → done。前端就是靠这个顺序画卡片和逐字输出的，
 顺序错了界面会错乱，但 HTTP 状态码仍然是 200，所以只能在这里测。
+
+phase 事件和业务事件是两条独立的流：进度条读 phase，聊天区读 token/tool_*。
+所以断言时把 phase 滤掉再比顺序——否则每加一个阶段，这些用例全都要改。
 """
 
 from __future__ import annotations
@@ -55,7 +58,12 @@ async def read_events(response: httpx.Response) -> list[tuple[str, dict[str, Any
 
 
 def names(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
-    return [name for name, _ in events]
+    """业务事件名（不含 phase）。"""
+    return [name for name, _ in events if name != "phase"]
+
+
+def phases(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    return [data["phase"] for name, data in events if name == "phase"]
 
 
 def talking_model(answer: str = "当前有 3 条低于安全库存。") -> ScriptedChatModel:
@@ -80,7 +88,18 @@ async def test_stream_order_covers_the_whole_turn(mcp_server: FastMCP) -> None:
             events = await read_events(response)
 
     assert names(events) == ["start", "tool_start", "tool_end", "token", "token", "done"]
-    assert events[1][1] == {"name": "inventory_warning", "arguments": {}}
+    tool_start = next(data for name, data in events if name == "tool_start")
+    assert tool_start == {"name": "inventory_warning", "arguments": {}}
+
+
+async def test_phases_follow_the_four_stage_order(mcp_server: FastMCP) -> None:
+    """单一查询不评审：planning → executing → result。"""
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    assert phases(events) == ["planning", "executing", "result"]
+    assert all(data["label"] for name, data in events if name == "phase")
 
 
 async def test_tokens_add_up_to_the_answer(mcp_server: FastMCP) -> None:
@@ -212,6 +231,18 @@ async def test_empty_answer_is_reported_instead_of_persisted(mcp_server: FastMCP
     assert names(events) == ["start", "error"]
     assert "没有给出回答" in str(events[-1][1]["message"])
     assert all(summary.turn_count == 0 for summary in store.list())
+
+
+async def test_phase_events_come_before_the_done_event(mcp_server: FastMCP) -> None:
+    """阶段必须在 done 之前全部发完：否则前端进度条会卡在「执行中」。"""
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    last_phase = max(index for index, (name, _) in enumerate(events) if name == "phase")
+    assert names(events)[-1] == "done"
+    assert events[last_phase][1]["phase"] == "result"
+    assert last_phase < len(events) - 1
 
 
 async def test_degraded_app_still_answers_without_tools(
