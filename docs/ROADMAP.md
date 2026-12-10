@@ -105,6 +105,9 @@
 - [x] **C60** `feat(agent): 子 Agent 改为 YAML 声明，拆成两个`
 - [x] **C61** `feat(agent): 图表扩到六种`
 - [x] **C62** `feat(agent): 沙箱补 cap-drop 与并发上限`
+- [x] **C63** `feat(agent): 沙箱预热池与容器生命周期`
+- [x] **C64** `feat(evals): 组件指标（工具精确率/召回率）`
+- [x] **C65** `fix(compose): api 等 mcp 端口可连`
 
 ---
 
