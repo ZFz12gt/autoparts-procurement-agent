@@ -38,7 +38,7 @@ from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, sandbox_tool
 from ..agent.skills import index_prompt, load_skills, skill_tools
-from ..agent.subagents import build_delegate_tool
+from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
 from ..infrastructure.mongo import MongoStores, open_mongo
@@ -207,7 +207,13 @@ def create_app(
                     )
                 )
             if tools:
-                extras.append(build_delegate_tool(tools, model=resolved_model))
+                extras.append(
+                    build_delegate_tool(
+                        tools,
+                        model=resolved_model,
+                        specs=load_subagents(resolved.subagents_dir),
+                    )
+                )
             agent = build_agent(
                 [*tools, *extras],
                 model=resolved_model,

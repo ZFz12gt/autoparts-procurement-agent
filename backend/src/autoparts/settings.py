@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     prompts_dir: Path = BACKEND_ROOT / "prompts"
     #: 操作手册目录（Skills）。空目录或缺失都只是「没有技能」，不影响启动。
     skills_dir: Path = BACKEND_ROOT / "skills"
+    #: 子 Agent 声明目录（YAML）；不存在就用内置声明
+    subagents_dir: Path = BACKEND_ROOT / "subagents"
 
     # ---------- 沙箱 ----------
     #: 默认关闭：能跑模型给的代码是高风险能力，必须是显式开启。
@@ -153,6 +155,7 @@ class Settings(BaseSettings):
             "erp_max_retries": self.erp_max_retries,
             "prompts_dir": str(self.prompts_dir),
             "skills_dir": str(self.skills_dir),
+            "subagents_dir": str(self.subagents_dir),
             "mongo_db": self.mongo_db if self.mongo_uri else None,
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,

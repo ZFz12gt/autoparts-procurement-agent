@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import yaml
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -29,9 +31,12 @@ from .harness.approval import APPROVAL_TOOLS
 __all__ = [
     "ANALYST_PROMPT",
     "DELEGATE_TOOL",
-    "SubAgent",
+    "SubAgentSpec",
     "build_delegate_tool",
+    "default_subagents",
+    "load_subagents",
     "read_only_subset",
+    "subagent_tools",
 ]
 
 logger = get_logger(__name__)
@@ -50,13 +55,19 @@ ANALYST_PROMPT = """你是采购数据分析助手。你只做分析和查证，
 
 
 @dataclass(frozen=True, slots=True)
-class SubAgent:
-    """一个子 Agent 的定义。工具按名字白名单收紧，不按黑名单放行。"""
+class SubAgentSpec:
+    """一个子 Agent 的声明。用 YAML 写而不是写死代码：
+
+    提示词与「能用哪些工具」都是会变的东西，改它们不该要求人先读懂 Python。
+    但**白名单仍然由代码强制**——YAML 只能在这个上限里挑，不能扩大权限。
+    """
 
     name: str
     description: str
     prompt: str
-    tool_names: frozenset[str]
+    #: 允许使用的工具名前缀（例如 "part_"）；空表示「所有只读工具」
+    allow: tuple[str, ...] = ()
+    max_turns: int = 6
 
 
 def read_only_subset(tools: Sequence[BaseTool]) -> list[BaseTool]:
@@ -68,37 +79,116 @@ def read_only_subset(tools: Sequence[BaseTool]) -> list[BaseTool]:
     return [tool for tool in tools if tool.name not in APPROVAL_TOOLS]
 
 
+def default_subagents() -> tuple[SubAgentSpec, ...]:
+    """没有 YAML 时的内置声明：一个分析助手，和以前一样。"""
+    return (
+        SubAgentSpec(
+            name="procurement-analyst",
+            description="多步统计与趋势分析（只读）",
+            prompt=ANALYST_PROMPT,
+            allow=(),
+        ),
+    )
+
+
+def load_subagents(directory: Path) -> tuple[SubAgentSpec, ...]:
+    """读目录下的 YAML 声明。读坏了只跳过那一份，并用内置声明兜底。
+
+    只跳过不报错：子 Agent 是增强，不该让进程起不来。
+    """
+    if not directory.is_dir():
+        logger.info("subagents 目录不存在，使用内置声明：%s", directory)
+        return default_subagents()
+
+    specs: list[SubAgentSpec] = []
+    for path in sorted(directory.glob("*.yaml")):
+        try:
+            meta = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            logger.error("子 Agent 声明读取失败，跳过：%s（%s）", path.name, exc)
+            continue
+        spec = _to_spec(meta, path.stem)
+        if spec is None:
+            logger.error("子 Agent 声明格式不对，跳过：%s", path.name)
+            continue
+        specs.append(spec)
+    return tuple(specs) or default_subagents()
+
+
+def _to_spec(meta: object, stem: str) -> SubAgentSpec | None:
+    if not isinstance(meta, dict):
+        return None
+    name = str(meta.get("name") or stem).strip()
+    prompt = str(meta.get("prompt") or "").strip()
+    if not name or not prompt:
+        return None
+    allow = meta.get("allow") or []
+    if not isinstance(allow, list):
+        return None
+    turns = meta.get("max_turns", 6)
+    return SubAgentSpec(
+        name=name,
+        description=str(meta.get("description") or "").strip() or name,
+        prompt=prompt,
+        allow=tuple(str(item) for item in allow),
+        max_turns=int(turns) if isinstance(turns, int) and turns > 0 else 6,
+    )
+
+
+def subagent_tools(tools: Sequence[BaseTool], spec: SubAgentSpec) -> list[BaseTool]:
+    """只读工具 + 该子 Agent 声明的范围。两层都过才给它——
+    第一层是安全边界（写工具永远不给），第二层是职责边界（分析助手不需要供应商工具）。"""
+    read_only = read_only_subset(tools)
+    if not spec.allow:
+        return read_only
+    return [
+        tool
+        for tool in read_only
+        if any(tool.name == prefix or tool.name.startswith(prefix) for prefix in spec.allow)
+    ]
+
+
 def build_delegate_tool(
     tools: Sequence[BaseTool],
     *,
     model: BaseChatModel,
-    max_turns: int = 6,
+    specs: Sequence[SubAgentSpec] | None = None,
 ) -> BaseTool:
-    """造一个「交给分析助手」的工具。每次调用新建一个子图（图是不可变对象，建一次就够）。"""
-    allowed = read_only_subset(tools)
-    graph = create_agent(
-        model,
-        allowed,
-        system_prompt=ANALYST_PROMPT,
-        name="autoparts-analyst",
-    )
+    """造一个委派工具。图在装配时按子 Agent 各建一张（图不可变，建一次就复用）。"""
+    resolved = tuple(specs) if specs else default_subagents()
+    graphs: dict[str, Any] = {}
+    for spec in resolved:
+        graphs[spec.name] = create_agent(
+            model,
+            subagent_tools(tools, spec),
+            system_prompt=spec.prompt,
+            name=f"autoparts-{spec.name}",
+        )
+    catalogue = {spec.name: spec for spec in resolved}
+    menu = "、".join(f"{spec.name}（{spec.description}）" for spec in resolved)
 
     @tool(DELEGATE_TOOL)
-    async def delegate(task: str) -> str:
-        """把需要多次查询/统计的问题交给分析助手，它只读、不能下单。
+    async def delegate(task: str, agent: str = resolved[0].name) -> str:
+        """把需要多步查询/统计的问题交给子 Agent，它只读、不能下单。
 
         适合：趋势、对比、按条件筛选后汇总（「这个月哪些件采购最多」）。
         不适合：单个字段的查询（自己查更快），以及任何写操作（它没有权限）。
         """
-        result = await graph.ainvoke(
+        spec = catalogue.get(agent.strip())
+        if spec is None:
+            raise BusinessError(
+                f"没有这个子 Agent：{agent}",
+                hint=f"可用的有：{menu}",
+            )
+        result = await graphs[spec.name].ainvoke(
             {"messages": [HumanMessage(content=task)]},
-            # 递归上限兜底：子 Agent 内部工具调用次数失控时，宁可报错也不要烧钱
-            config={"recursion_limit": max_turns * 2},
+            # 递归上限兜底：子 Agent 内部工具调用失控时，宁可报错也不要烧钱
+            config={"recursion_limit": spec.max_turns * 2},
         )
         text = _final_text(result.get("messages", []))
         if not text:
             raise BusinessError(
-                "分析助手没有给出结论",
+                "子 Agent 没有给出结论",
                 hint="把问题拆小一点再问，或者直接查需要的工具",
             )
         return text
