@@ -185,3 +185,12 @@ def test_module_entrypoint_is_importable() -> None:
 
     module = importlib.import_module("autoparts.api.__main__")
     assert callable(module.main)
+
+
+async def test_sandbox_tool_is_off_by_default(mcp_server: FastMCP) -> None:
+    """能跑模型给的代码是高风险能力：默认不注册，必须显式开启。"""
+    app = create_app(tool_source=mcp_server, model=ScriptedChatModel(responses=[]))
+    async with app.router.lifespan_context(app):
+        names = {tool.name for tool in app.state.context.agent.tools}
+
+    assert "run_python" not in names

@@ -1,0 +1,244 @@
+"""沙箱：静态检查、容器参数、失败降级。
+
+没有 Docker 的机器也要能测——所以执行器是注入的（``runner``）。这样断言的重点就不是
+「容器跑没跑起来」，而是更重要的东西：命令里带没带 ``--network none``、超时会不会杀进程、
+Docker 缺失时会不会偷偷降级成直接执行。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from autoparts.agent.sandbox import (
+    MAX_CODE,
+    MAX_OUTPUT,
+    DockerSandbox,
+    SandboxResult,
+    check_code,
+    sandbox_tool,
+)
+from autoparts.shared.errors import BusinessError, InfrastructureError, ParamError
+
+
+class FakeRunner:
+    """记录被调用的参数，按剧本返回。"""
+
+    def __init__(
+        self,
+        *,
+        exit_code: int = 0,
+        stdout: str = "",
+        stderr: str = "",
+        raise_: BaseException | None = None,
+    ) -> None:
+        self.argv: list[str] = []
+        self.stdin = ""
+        self.deadline = 0.0
+        self._result = (exit_code, stdout, stderr)
+        self._raise = raise_
+
+    async def __call__(self, argv: object, stdin: str, deadline: float) -> tuple[int, str, str]:
+        self.argv = list(argv)  # type: ignore[arg-type]
+        self.stdin = stdin
+        self.deadline = deadline
+        if self._raise is not None:
+            raise self._raise
+        return self._result
+
+
+# ---------------------------------------------------------------- 静态检查
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os\nprint(os.listdir('/'))",
+        "from subprocess import run\nrun(['ls'])",
+        "open('/etc/passwd').read()",
+        "exec('print(1)')",
+        "eval('1+1')",
+        "print(__import__('os').getcwd())",
+        "print(object.__class__)",
+        "import urllib.request",
+    ],
+)
+def test_dangerous_code_is_rejected(code: str) -> None:
+    with pytest.raises(ParamError) as excinfo:
+        check_code(code)
+
+    assert excinfo.value.to_dict()["hint"]  # 告诉模型该用什么
+
+
+def test_pure_calculation_is_allowed() -> None:
+    code = "import math\nprint(round(math.sqrt(2119), 2))"
+
+    assert check_code(code) == code
+
+
+def test_whitespace_is_trimmed() -> None:
+    assert check_code("  print(1)  ") == "print(1)"
+
+
+def test_empty_code_is_rejected() -> None:
+    with pytest.raises(ParamError):
+        check_code("   \n  ")
+
+
+def test_too_long_code_is_rejected() -> None:
+    with pytest.raises(ParamError) as excinfo:
+        check_code("x = 1\n" * (MAX_CODE // 3))
+
+    assert str(MAX_CODE) in str(excinfo.value.to_dict()["hint"])
+
+
+# ---------------------------------------------------------------- 容器参数
+
+
+def test_container_is_locked_down() -> None:
+    """这些参数就是安全边界：删掉任何一个都等于放宽模型的能力。"""
+    argv = DockerSandbox().argv()
+    joined = " ".join(argv)
+
+    assert argv[0] == "docker"
+    assert "--network none" in joined
+    assert "--memory 256m" in joined
+    assert "--pids-limit 64" in joined
+    assert "--read-only" in joined
+    assert "--cpus 0.5" in joined
+    assert argv[-2:] == ["python", "-"]  # 代码从 stdin 读，不进命令行（不进 ps）
+
+
+def test_custom_image_and_timeout_are_used() -> None:
+    sandbox = DockerSandbox(image="custom:1", timeout=3.0)
+
+    assert "custom:1" in sandbox.argv()
+
+
+async def test_code_goes_through_stdin() -> None:
+    runner = FakeRunner(stdout="2119.0\n")
+    sandbox = DockerSandbox(runner=runner)
+
+    result = await sandbox.run("print(2119.0)")
+
+    assert runner.stdin == "print(2119.0)"
+    assert result.ok is True
+    assert result.summary() == "2119.0"
+
+
+# ---------------------------------------------------------------- 失败路径
+
+
+async def test_timeout_becomes_a_business_error() -> None:
+    sandbox = DockerSandbox(runner=FakeRunner(raise_=TimeoutError()))
+
+    with pytest.raises(BusinessError) as excinfo:
+        await sandbox.run("while True: pass")
+
+    assert "超时" in excinfo.value.message
+    assert excinfo.value.to_dict()["hint"]
+
+
+async def test_missing_docker_does_not_fall_back_to_the_host() -> None:
+    """最关键的一条：没有 docker 就报错，绝不降级成直接执行。"""
+    sandbox = DockerSandbox(runner=FakeRunner(raise_=FileNotFoundError()))
+
+    with pytest.raises(InfrastructureError) as excinfo:
+        await sandbox.run("print(1)")
+
+    assert "docker" in excinfo.value.message
+    assert "不降级" in str(excinfo.value.to_dict()["hint"])
+
+
+async def test_failed_code_keeps_stdout_and_stderr() -> None:
+    result = SandboxResult(exit_code=1, stdout="", stderr="ZeroDivisionError")
+
+    assert result.ok is False
+    assert "ZeroDivisionError" in result.summary()
+
+
+def test_empty_output_has_a_placeholder() -> None:
+    """"没有输出" 也要说出来，否则模型会以为工具坏了。"""
+    assert SandboxResult(exit_code=0, stdout="", stderr="").summary() == "（没有任何输出）"
+
+
+def test_long_output_is_truncated_with_a_marker() -> None:
+    result = SandboxResult(exit_code=0, stdout="x" * (MAX_OUTPUT + 500), stderr="")
+
+    summary = result.summary()
+
+    assert len(summary) < MAX_OUTPUT + 100
+    assert "输出被截断" in summary
+
+
+# ---------------------------------------------------------------- 工具
+
+
+async def test_tool_returns_the_printed_output() -> None:
+    tool = sandbox_tool(DockerSandbox(runner=FakeRunner(stdout="12.5\n")))
+
+    assert await tool.ainvoke({"code": "print(12.5)"}) == "12.5"
+
+
+async def test_tool_rejects_unsafe_code_before_running_it() -> None:
+    runner = FakeRunner()
+    tool = sandbox_tool(DockerSandbox(runner=runner))
+
+    with pytest.raises(ParamError):
+        await tool.ainvoke({"code": "import os"})
+
+    assert runner.argv == []  # 连容器都没起
+
+
+async def test_tool_reports_failure_with_the_error_message() -> None:
+    tool = sandbox_tool(
+        DockerSandbox(runner=FakeRunner(exit_code=1, stderr="NameError: x is not defined"))
+    )
+
+    with pytest.raises(BusinessError) as excinfo:
+        await tool.ainvoke({"code": "print(x)"})
+
+    assert "NameError" in str(excinfo.value.to_dict()["hint"])
+
+
+def test_tool_description_states_the_limits() -> None:
+    description = sandbox_tool(DockerSandbox()).description or ""
+
+    assert "不能读写文件" in description
+    assert "不能联网" in description
+
+
+def test_default_runner_is_the_real_process_runner() -> None:
+    """默认接真进程执行器；测试里注入替身，是为了不依赖本机装没装 docker。"""
+    from autoparts.agent import sandbox as sandbox_module
+
+    sandbox = DockerSandbox()
+
+    assert sandbox._runner is sandbox_module._run_process
+
+
+async def test_process_runner_pipes_stdin_and_returns_output() -> None:
+    """真执行器：用当前解释器跑一小段，验证 stdin/stdout 的接线（与 docker 无关）。"""
+    import sys
+
+    from autoparts.agent.sandbox import _run_process
+
+    code = "import sys; print(sys.stdin.read().upper())"
+    exit_code, out, err = await _run_process([sys.executable, "-c", code], "abc", 10.0)
+
+    assert exit_code == 0
+    assert out.strip() == "ABC"
+    assert err == ""
+
+
+async def test_process_runner_kills_on_deadline() -> None:
+    """超时必须杀进程，否则一个死循环会把 worker 拖死。"""
+    import sys
+    import time
+
+    from autoparts.agent.sandbox import _run_process
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await _run_process([sys.executable, "-c", "import time; time.sleep(30)"], "", 0.3)
+
+    assert time.monotonic() - started < 10  # 确实被打断了，没有等满 30 秒

@@ -31,6 +31,7 @@ from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
+from ..agent.sandbox import DockerSandbox, sandbox_tool
 from ..agent.skills import build_skill_tool, index_prompt, load_skills
 from ..agent.subagents import build_delegate_tool
 from ..settings import Settings, get_settings
@@ -116,6 +117,16 @@ def create_app(
             extras = [*interaction_tools(), *memory_tools(memory)]
             if skills:
                 extras.append(build_skill_tool(skills))
+            if resolved.sandbox_enabled:
+                # 默认关闭的能力：开启后模型才能跑代码做精确计算
+                extras.append(
+                    sandbox_tool(
+                        DockerSandbox(
+                            image=resolved.sandbox_image,
+                            timeout=resolved.sandbox_timeout_seconds,
+                        )
+                    )
+                )
             if tools:
                 extras.append(build_delegate_tool(tools, model=resolved_model))
             agent = build_agent(

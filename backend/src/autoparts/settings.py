@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     #: 操作手册目录（Skills）。空目录或缺失都只是「没有技能」，不影响启动。
     skills_dir: Path = BACKEND_ROOT / "skills"
 
+    # ---------- 沙箱 ----------
+    #: 默认关闭：能跑模型给的代码是高风险能力，必须是显式开启。
+    sandbox_enabled: bool = False
+    sandbox_image: str = "python:3.13-slim"
+    sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+
     # ---------- Harness ----------
     # 声明式流程配置：改这里不用改代码；写坏了会降级并打 ERROR 日志。
     harness_config: Path = BACKEND_ROOT / "harness.yaml"
@@ -135,6 +141,7 @@ class Settings(BaseSettings):
             "prompts_dir": str(self.prompts_dir),
             "skills_dir": str(self.skills_dir),
             "harness_config": str(self.harness_config),
+            "sandbox_enabled": self.sandbox_enabled,
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
         }
