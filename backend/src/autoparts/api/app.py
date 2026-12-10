@@ -26,10 +26,11 @@ from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
-from ..agent.llm import get_thinking_model
+from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
+from ..agent.subagents import build_delegate_tool
 from ..settings import Settings, get_settings
 from ..shared.errors import ConfigError
 from ..shared.log import configure_logging, get_logger
@@ -98,10 +99,17 @@ def create_app(
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
-            # 交互工具（补全表单）不依赖 ERP：MCP 挂了也照样能问用户要字段
+            # 交互工具（补全表单）不依赖 ERP：MCP 挂了也照样能问用户要字段。
+            # 分析子 Agent 用同一个模型：它和主 Agent 的区别是**工具权限**，不是模型。
+            resolved_model = model or get_tool_model()
+            # 没有工具就没有数据源：这时开分析子 Agent 只会让它凭印象编数字，
+            # 所以降级模式下只保留交互工具（问用户要字段）。
+            extras = [*interaction_tools()]
+            if tools:
+                extras.append(build_delegate_tool(tools, model=resolved_model))
             agent = build_agent(
-                [*tools, *interaction_tools()],
-                model=model,
+                [*tools, *extras],
+                model=resolved_model,
                 prompt=prompt,
                 middlewares=build_middlewares(
                     harness, warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning"))

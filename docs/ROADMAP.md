@@ -78,7 +78,7 @@
 
 ## Phase 7 · 高级能力
 
-- [ ] **C42** `feat(agent): 子 Agent 委派`
+- [x] **C42** `feat(agent): 子 Agent 委派`
 - [ ] **C43** `feat(agent): 记忆层`
 - [ ] **C44** `feat(agent): Skills 渐进披露`
 - [ ] **C45** `feat(agent): 图表与文档生成`
