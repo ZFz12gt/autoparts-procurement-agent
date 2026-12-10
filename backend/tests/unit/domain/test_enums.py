@@ -1,0 +1,102 @@
+"""领域枚举测试：外部取值必须在入口处收敛，非法值当场炸。"""
+
+from __future__ import annotations
+
+import pytest
+
+from autoparts.domain.enums import BrandLevel, CreditRating, PartCategory, SupplierStatus
+from autoparts.domain.errors import DomainError
+
+# ---------------------------------------------------------------- SupplierStatus
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (1, SupplierStatus.ACTIVE),
+        ("1", SupplierStatus.ACTIVE),
+        (0, SupplierStatus.INACTIVE),
+        ("0", SupplierStatus.INACTIVE),
+    ],
+)
+def test_supplier_status_from_erp(raw: object, expected: SupplierStatus) -> None:
+    assert SupplierStatus.from_erp(raw) is expected
+
+
+@pytest.mark.parametrize("raw", [2, -1, "启用", None, 1.5, True])
+def test_supplier_status_rejects_unknown(raw: object) -> None:
+    with pytest.raises(DomainError, match="供应商状态取值非法"):
+        SupplierStatus.from_erp(raw)
+
+
+# ---------------------------------------------------------------- CreditRating
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("A", CreditRating.A), (" b ", CreditRating.B), ("c", CreditRating.C)],
+)
+def test_credit_rating_from_erp(raw: str, expected: CreditRating) -> None:
+    assert CreditRating.from_erp(raw) is expected
+
+
+@pytest.mark.parametrize("raw", ["E", "", None, 1, "AA"])
+def test_credit_rating_rejects_unknown(raw: object) -> None:
+    with pytest.raises(DomainError, match="信用评级取值非法"):
+        CreditRating.from_erp(raw)
+
+
+@pytest.mark.parametrize(
+    ("rating", "high_risk"),
+    [
+        (CreditRating.A, False),
+        (CreditRating.B, False),
+        (CreditRating.C, True),
+        (CreditRating.D, True),
+    ],
+)
+def test_credit_rating_risk(rating: CreditRating, high_risk: bool) -> None:
+    assert rating.is_high_risk is high_risk
+
+
+# ---------------------------------------------------------------- BrandLevel
+
+
+@pytest.mark.parametrize("level", list(BrandLevel))
+def test_brand_level_round_trip(level: BrandLevel) -> None:
+    assert BrandLevel.from_erp(level.value) is level
+
+
+def test_brand_level_error_lists_allowed_values() -> None:
+    with pytest.raises(DomainError) as excinfo:
+        BrandLevel.from_erp("水货件")
+    assert "原厂件" in excinfo.value.message
+    assert "副厂件" in excinfo.value.message
+
+
+@pytest.mark.parametrize("raw", [None, 1, ["原厂件"]])
+def test_brand_level_rejects_non_string(raw: object) -> None:
+    with pytest.raises(DomainError, match="件等级取值非法"):
+        BrandLevel.from_erp(raw)
+
+
+# ---------------------------------------------------------------- PartCategory
+
+
+@pytest.mark.parametrize("category", list(PartCategory))
+def test_part_category_round_trip(category: PartCategory) -> None:
+    assert PartCategory.from_erp(category.value) is category
+
+
+@pytest.mark.parametrize("raw", ["美容养护", "", None, 3])
+def test_part_category_rejects_unknown(raw: object) -> None:
+    with pytest.raises(DomainError, match="零部件分类取值非法"):
+        PartCategory.from_erp(raw)
+
+
+def test_enum_values_match_erp_text() -> None:
+    """这些字符串是 ERP 里真实存的值，改了就会和线上数据对不上。"""
+    assert PartCategory.FILTRATION.value == "滤清系统"
+    assert PartCategory.BRAKING.value == "制动系统"
+    assert BrandLevel.OEM.value == "原厂件"
+    assert int(SupplierStatus.ACTIVE) == 1

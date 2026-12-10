@@ -24,7 +24,7 @@
 
 ## Phase 1 · 领域与基础设施
 
-- [ ] **C06** `feat(domain): 零部件与供应商实体`
+- [x] **C06** `feat(domain): 零部件与供应商实体`
 - [ ] **C07** `feat(domain): 库存与采购订单及状态机`
 - [ ] **C08** `feat(domain): 定义仓储端口的 Protocol`
 - [ ] **C09** `feat(infra): ERP HTTP 客户端`
