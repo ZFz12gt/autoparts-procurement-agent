@@ -45,6 +45,14 @@ services:
     depends_on:
       mock-erp:
         condition: service_healthy
+    # 服务「已启动」不等于「已在监听」：uvicorn 起来到端口可连之间有一段窗口，
+    # api 正好落在这段窗口里就会「连不上 MCP」然后静默降级成无工具。
+    # 所以这里探的是端口可连，不是进程存在。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9000), 2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   api:
     build: ./backend
@@ -63,7 +71,7 @@ services:
       - "8000:8000"
     depends_on:
       mcp:
-        condition: service_started
+        condition: service_healthy
       mongo:
         condition: service_healthy
     healthcheck:

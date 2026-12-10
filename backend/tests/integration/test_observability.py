@@ -176,3 +176,19 @@ async def test_traces_can_be_filtered_by_session(mcp_server: FastMCP) -> None:
 
     assert everything["total"] == 2
     assert nothing["total"] == 0
+
+
+# ---------------------------------------------------------------- 编排顺序
+
+
+def test_api_waits_for_a_listening_mcp() -> None:
+    """「已启动」不等于「已在监听」：这段窗口里 api 会连不上 MCP 并静默降级成无工具。
+
+    真实踩过：compose 起来后 /ready 返回 503、tools=0，手动重启 api 就好了。
+    这不是偶发，是可复现的启动竞态。
+    """
+    root = __import__("pathlib").Path(__file__).resolve().parents[3]
+    text = (root / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "condition: service_healthy" in text
+    assert "condition: service_started" not in text
