@@ -90,6 +90,22 @@
 - [x] **C48** `docs: README 与架构图`
 - [x] **C49** `chore: docker-compose 一键启动`
 
+## Phase 9 · 打磨（计划外追加）
+
+- [x] **C50** `feat(agent): 文档生成与产物下载`
+- [x] **C51** `fix(agent): 工具异常不再打断整个回合`
+- [x] **C52** `feat(agent): 计划与待办`
+- [x] **C53** `feat(infra): MongoDB 持久化与会话归属`
+- [x] **C54** `feat(agent): 联网工具（默认关闭）`
+- [x] **C55** `feat(agent): 回合 trace 与可观测性`
+- [x] **C56** `feat(evals): 业务评测集与报告`
+- [x] **C57** `feat(agent): Skills 四个工具（目录/正文/资源/运行）`
+- [x] **C58** `feat(agent): 评审升级与调用上限`
+- [x] **C59** `feat(agent): 混合路由（规则 + 模型判定）`
+- [x] **C60** `feat(agent): 子 Agent 改为 YAML 声明，拆成两个`
+- [x] **C61** `feat(agent): 图表扩到六种`
+- [x] **C62** `feat(agent): 沙箱补 cap-drop 与并发上限`
+
 ---
 
 ## 关键路径
