@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     "pydantic-settings>=2.4",
+    "structlog>=24.1",
 ]
 
 # 运行期依赖随功能提交逐步引入（一功能一提交），不在初始化时一次性堆满。
