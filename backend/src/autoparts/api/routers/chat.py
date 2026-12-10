@@ -31,6 +31,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
+from ...agent.harness.limits import escalate
 from ...agent.harness.router import route
 from ...agent.harness.tool_errors import track_failures
 from ...agent.tracing import TraceRecorder
@@ -174,12 +175,18 @@ async def _turn(
                 yield _no_answer()
                 return
             reviewer = context.reviewer
-            if (
-                reviewer is None
-                or not decision.should_review
-                or attempt > context.harness.review.max_iterations
-            ):
+            # 路由只在开场判一次；执行过程中可能出现它看不见的风险（写操作、工具失败、
+            # 跨数据源、委派）。所以执行结束再按工具记录升级一次。
+            escalation = escalate(
+                [span.name for span in trace.tools],
+                errors=sum(1 for span in trace.tools if not span.ok),
+            )
+            if reviewer is None or attempt > context.harness.review.max_iterations:
                 break
+            if not decision.should_review and not escalation.needed:
+                break
+            if not decision.should_review:
+                trace.phase("reviewing")
 
             outcome = await reviewer.evaluate(
                 question=message, answer=turn.answer, task_type=decision.task_type

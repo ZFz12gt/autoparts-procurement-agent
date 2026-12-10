@@ -32,6 +32,7 @@ from ..memory import MemoryStore, format_memories
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .config import HarnessConfig
+from .limits import CallLimitMiddleware, CallLimits
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
 from .tool_errors import ToolErrorMiddleware
@@ -158,6 +159,7 @@ def build_middlewares(
     memory: MemoryStore | None = None,
     today: Callable[[], date] = date.today,
     approval: bool = True,
+    limits: CallLimits | None = None,
 ) -> list[AgentMiddleware]:
     """装配中间件。**顺序即执行顺序**：上下文 → 长期记忆 → 预热 → 阶段 → 审批 → 异常兜底。
 
@@ -174,6 +176,7 @@ def build_middlewares(
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
     if approval:
         middlewares.append(ApprovalMiddleware())
+    middlewares.append(CallLimitMiddleware(limits or CallLimits()))
     middlewares.append(ToolErrorMiddleware())
     return middlewares
 
