@@ -67,6 +67,15 @@ class ErpClient:
         self._owns_client = client is None
 
     # ---------- 生命周期 ----------
+    @property
+    def base_url(self) -> str:
+        """所连接的 ERP 根地址（诊断工具与日志都会用到）。"""
+        return self._base_url
+
+    @property
+    def max_retries(self) -> int:
+        return self._max_retries
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()

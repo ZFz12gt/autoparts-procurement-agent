@@ -45,18 +45,28 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def build(**overrides: object) -> Settings:
-    return Settings(deepseek_api_key=VALID_KEY, **overrides)  # type: ignore[arg-type]
+    return Settings(**{"deepseek_api_key": VALID_KEY, **overrides})  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- 启动校验
 
 
-def test_missing_required_key_fails_at_startup() -> None:
+def test_processes_without_llm_do_not_need_a_key() -> None:
+    """MCP Server / 假 ERP 不调模型，凭什么要求它们提供 LLM 密钥。"""
+    assert get_settings().deepseek_api_key is None
+
+
+def test_require_llm_key_fails_loudly_when_missing() -> None:
+    settings = build(deepseek_api_key=None)
     with pytest.raises(ConfigError) as excinfo:
-        get_settings()
+        settings.require_llm_key()
     message = str(excinfo.value)
     assert "DEEPSEEK_API_KEY" in message
     assert excinfo.value.hint  # 必须告诉人下一步做什么
+
+
+def test_require_llm_key_returns_the_secret() -> None:
+    assert build().require_llm_key().get_secret_value() == VALID_KEY
 
 
 def test_invalid_value_names_the_field_and_the_reason(
@@ -83,9 +93,9 @@ def test_validation_error_never_leaks_the_secret(monkeypatch: pytest.MonkeyPatch
     assert secret not in str(excinfo.value)
 
 
-def test_direct_construction_without_key_raises_validation_error() -> None:
-    with pytest.raises(ValidationError):
-        Settings()
+def test_direct_construction_without_key_is_allowed() -> None:
+    """密钥是可选的；只有 require_llm_key() 才把它变成硬要求。"""
+    assert Settings().deepseek_api_key is None
 
 
 # ---------------------------------------------------------------- 默认值与派生
@@ -125,7 +135,7 @@ def test_config_is_immutable() -> None:
 
 
 @pytest.mark.parametrize("key", ["", "   ", "sk-1"])
-def test_api_key_must_look_real(key: str) -> None:
+def test_api_key_must_look_real_when_provided(key: str) -> None:
     with pytest.raises(ValidationError):
         Settings(deepseek_api_key=key)
 

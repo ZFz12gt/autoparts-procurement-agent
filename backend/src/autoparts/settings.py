@@ -40,8 +40,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     # ---------- LLM ----------
-    # 必填且无默认值：没有密钥就跑不起来，越早暴露越好。
-    deepseek_api_key: SecretStr
+    # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
+    # 需要模型的地方显式调 ``require_llm_key()``，缺了就在那个进程启动时报错。
+    deepseek_api_key: SecretStr | None = None
     llm_model: str = "deepseek-chat"
     llm_base_url: str = "https://api.deepseek.com"
 
@@ -61,7 +62,9 @@ class Settings(BaseSettings):
     # ---------- 校验 ----------
     @field_validator("deepseek_api_key")
     @classmethod
-    def _check_key_shape(cls, value: SecretStr) -> SecretStr:
+    def _check_key_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
         if len(value.get_secret_value().strip()) < 8:
             raise ValueError("长度至少 8 位，看起来不是一个有效的 API Key")
         return value
@@ -83,6 +86,15 @@ class Settings(BaseSettings):
         return value.strip()
 
     # ---------- 派生 ----------
+    def require_llm_key(self) -> SecretStr:
+        """取 LLM 密钥。只有真正调模型的进程才需要它。"""
+        if self.deepseek_api_key is None:
+            raise ConfigError(
+                "DEEPSEEK_API_KEY 未配置",
+                hint="在 backend/.env 里填写 DEEPSEEK_API_KEY；MCP Server 和假 ERP 不需要它",
+            )
+        return self.deepseek_api_key
+
     @property
     def is_prod(self) -> bool:
         return self.app_env == "prod"
@@ -104,7 +116,7 @@ class Settings(BaseSettings):
             "log_level": self.log_level,
             "llm_model": self.llm_model,
             "llm_base_url": self.llm_base_url,
-            "deepseek_api_key": "***" if self.deepseek_api_key else "",
+            "deepseek_api_key": "***" if self.deepseek_api_key is not None else "",
             "erp_base_url": self.erp_base_url,
             "erp_timeout_seconds": self.erp_timeout_seconds,
             "erp_max_retries": self.erp_max_retries,
