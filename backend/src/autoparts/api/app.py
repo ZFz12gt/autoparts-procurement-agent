@@ -38,8 +38,9 @@ from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, sandbox_tool
 from ..agent.skills import build_skill_tool, index_prompt, load_skills
 from ..agent.subagents import build_delegate_tool
+from ..infrastructure.mongo import MongoStores, open_mongo
 from ..settings import Settings, get_settings
-from ..shared.errors import ConfigError
+from ..shared.errors import ConfigError, InfrastructureError
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
 from .errors import install_error_handlers
@@ -56,6 +57,20 @@ def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
 
 
 logger = get_logger(__name__)
+
+
+def _open_storage(settings: Settings) -> MongoStores | None:
+    """连库（如果配了）。连不上时：允许降级就退回内存并打 ERROR，否则让启动失败。"""
+    if not settings.mongo_uri:
+        logger.info("未配置 MONGO_URI，会话与 checkpoint 只存内存")
+        return None
+    try:
+        return open_mongo(settings.mongo_uri, settings.mongo_db)
+    except InfrastructureError as exc:
+        if not settings.storage_allow_local_fallback:
+            raise
+        logger.error("MongoDB 不可用，退回内存存储（重启即丢）：%s", exc.message)
+        return None
 
 
 def _as_async_store(store: ConversationStore | AsyncConversationStore) -> AsyncConversationStore:
@@ -92,16 +107,15 @@ def create_app(
 
     ``model`` 是给测试用的：真模型要联网要密钥，而这里要验的是「流怎么走」。
     """
-    # 审批中断必须能把回合存下来等用户点，所以图需要 checkpointer。
-    # 内存版只在单进程内有效：多副本部署要换成 Postgres/Redis saver，否则用户的审批
-    # 请求打到另一个副本时会「找不到等待审批的操作」。
-    checkpointer = InMemorySaver()
     resolved = settings or get_settings()
     source: MCPSource = tool_source if tool_source is not None else resolved.mcp_sse_url
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging(resolved.log_level)
+        # 审批中断必须能把回合存下来等用户点，所以图需要 checkpointer。
+        # 配了 Mongo 就落库：否则重启后「等待审批的操作」消失，用户点批准只会拿到 404。
+        mongo = _open_storage(resolved)
         prompt = load_prompt(settings=resolved)
         # 技能索引追加在系统提示末尾：只有名字和一句话，正文靠 load_skill 按需取
         skills = load_skills(resolved.skills_dir)
@@ -161,12 +175,16 @@ def create_app(
                     warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning")),
                     memory=memory,
                 ),
-                checkpointer=checkpointer,
+                checkpointer=mongo.checkpointer if mongo else InMemorySaver(),
             )
             app.state.context = AppContext(
                 tools=tuple(tools),
                 prompt=prompt,
-                store=_as_async_store(store) if store is not None else InMemoryConversationStore(),
+                store=(
+                    _as_async_store(store)
+                    if store is not None
+                    else (mongo.sessions if mongo else InMemoryConversationStore())
+                ),
                 agent=agent,
                 harness=harness,
                 memory=memory,
@@ -175,14 +193,17 @@ def create_app(
                 reviewer=_make_reviewer(harness, resolved),
             )
             logger.info(
-                "ready: tools=%s harness=%s skills=%s degraded=%s",
+                "ready: tools=%s harness=%s skills=%s storage=%s degraded=%s",
                 len(tools),
                 harness.source,
                 len(skills),
+                "mongo" if mongo else "memory",
                 harness.degraded,
             )
             yield
 
+        if mongo is not None:
+            mongo.close()
         logger.info("stopped")
 
     app = FastAPI(

@@ -1,8 +1,7 @@
-"""会话状态：一轮对话的消息列表 + 一点点元信息。
+"""内存版会话存储。
 
-为什么先放一个 Protocol 再给内存实现：会话迟早要落库（重启不丢、多实例共享），但现在
-加 Mongo 只会让 C24 这个「应用能起来」的提交变成一次数据库接入。先把边界画出来，
-换实现时上层不用改——这是「可替换」和「过度设计」之间那条线。
+契约（``Session`` / ``ConversationStore``）在 ``autoparts.sessions``：两份实现要共用它，
+所以不能由任何一边定义。这里只有内存实现，以及给老调用点的 re-export。
 
 内存实现要守的两条：
 - **有上限**：一个 demo 进程被刷 10 万条会话就该拒，而不是把内存吃光（OOM 表现出来是
@@ -13,15 +12,22 @@
 from __future__ import annotations
 
 import threading
-import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Protocol
+from datetime import datetime
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage
 
+from ..sessions import (
+    AsyncConversationStore,
+    ConversationStore,
+    Session,
+    SessionSummary,
+    message_to_dict,
+    new_session_id,
+    now,
+    title_from,
+)
 from ..shared.errors import BusinessError
 
 __all__ = [
@@ -36,72 +42,10 @@ __all__ = [
 Clock = Callable[[], datetime]
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
-@dataclass(slots=True)
-class Session:
-    """一个会话。``messages`` 就是喂给 Agent 的 history。"""
-
-    id: str
-    messages: list[BaseMessage] = field(default_factory=list)
-    created_at: datetime = field(default_factory=_now)
-    updated_at: datetime = field(default_factory=_now)
-    title: str = ""
-
-    @property
-    def turn_count(self) -> int:
-        """用户问了几次（不是消息条数——工具消息也算条数，会让人误以为聊了很久）。"""
-        return sum(1 for message in self.messages if isinstance(message, HumanMessage))
-
-
-@dataclass(frozen=True, slots=True)
-class SessionSummary:
-    """列表项：不带完整消息，避免历史列表把上下文撑爆。"""
-
-    id: str
-    title: str
-    turn_count: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class ConversationStore(Protocol):
-    def create(self) -> Session: ...
-
-    def get(self, session_id: str) -> Session | None: ...
-
-    def list(self, *, limit: int = 50) -> tuple[SessionSummary, ...]: ...
-
-    def append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
-
-    def delete(self, session_id: str) -> bool: ...
-
-
-class AsyncConversationStore(Protocol):
-    """路由层用的异步接口。
-
-    为什么两套都在：内存实现是纯计算，同步最省事（单测也不必写 await）；MongoDB 是网络
-    I/O，同步会把事件循环卡住。于是上层只依赖异步协议，内存实现用 ``async def`` 包一层
-    同步逻辑——调用方不必关心背后是哪种存储。
-    """
-
-    async def acreate(self) -> Session: ...
-
-    async def aget(self, session_id: str) -> Session | None: ...
-
-    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]: ...
-
-    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
-
-    async def adelete(self, session_id: str) -> bool: ...
-
-
 class InMemoryConversationStore:
     """进程内实现。LRU 淘汰，容量满了丢最久未更新的会话。"""
 
-    def __init__(self, *, max_sessions: int = 200, clock: Clock = _now) -> None:
+    def __init__(self, *, max_sessions: int = 200, clock: Clock = now) -> None:
         if max_sessions < 1:
             raise BusinessError(f"max_sessions 必须 >= 1，收到 {max_sessions}")
         self._max = max_sessions
@@ -112,7 +56,7 @@ class InMemoryConversationStore:
     def create(self) -> Session:
         with self._lock:
             now = self._clock()
-            session = Session(id=uuid.uuid4().hex, created_at=now, updated_at=now)
+            session = Session(id=new_session_id(), created_at=now, updated_at=now)
             self._sessions[session.id] = session
             self._evict()
             return session
@@ -148,7 +92,7 @@ class InMemoryConversationStore:
             session.messages.extend(messages)
             session.updated_at = self._clock()
             if not session.title:
-                session.title = _title_from(session.messages)
+                session.title = title_from(session.messages)
             self._sessions.move_to_end(session.id)  # 刚用过的排到最后，淘汰时不会先丢它
             return session
 
@@ -175,19 +119,3 @@ class InMemoryConversationStore:
     def _evict(self) -> None:
         while len(self._sessions) > self._max:
             self._sessions.popitem(last=False)
-
-
-def _title_from(messages: Sequence[BaseMessage]) -> str:
-    """用第一句提问当标题：列表里显示 UUID 等于没有列表。"""
-    for message in messages:
-        if isinstance(message, HumanMessage) and isinstance(message.content, str):
-            return message.content.strip()[:40]
-    return ""
-
-
-def message_to_dict(message: BaseMessage) -> dict[str, object]:
-    """会话消息 → 前端能直接渲染的结构。"""
-    role = "assistant" if isinstance(message, AIMessage) else "user"
-    content = message.content
-    text = content if isinstance(content, str) else str(content)
-    return {"role": role, "content": text}

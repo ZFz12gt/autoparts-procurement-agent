@@ -53,6 +53,15 @@ class Settings(BaseSettings):
     sandbox_image: str = "python:3.13-slim"
     sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
 
+    # ---------- 持久化 ----------
+    # 留空 = 只用内存（重启即丢）。填了就连 MongoDB；连不上默认启动失败，
+    # 见 STORAGE_ALLOW_LOCAL_FALLBACK 的那条注释。
+    mongo_uri: str | None = None
+    mongo_db: str = "autoparts"
+    #: true 才允许「Mongo 连不上 → 退回内存并打 ERROR」。默认 false：
+    #: 持久化是用户以为已经生效的承诺，静默降级会让人在重启后才发现数据没了。
+    storage_allow_local_fallback: bool = False
+
     # ---------- Harness ----------
     # 声明式流程配置：改这里不用改代码；写坏了会降级并打 ERROR 日志。
     harness_config: Path = BACKEND_ROOT / "harness.yaml"
@@ -140,6 +149,7 @@ class Settings(BaseSettings):
             "erp_max_retries": self.erp_max_retries,
             "prompts_dir": str(self.prompts_dir),
             "skills_dir": str(self.skills_dir),
+            "mongo_db": self.mongo_db if self.mongo_uri else None,
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,
             "mcp_sse_url": self.mcp_sse_url,
