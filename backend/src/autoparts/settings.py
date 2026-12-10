@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # 默认 backend/prompts。提示词是运维资产：改 md 重启进程即生效，不需要重新部署代码。
     prompts_dir: Path = BACKEND_ROOT / "prompts"
 
+    # ---------- Harness ----------
+    # 声明式流程配置：改这里不用改代码；写坏了会降级并打 ERROR 日志。
+    harness_config: Path = BACKEND_ROOT / "harness.yaml"
+
     # ---------- LLM ----------
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
     # 需要模型的地方显式调 ``require_llm_key()``，缺了就在那个进程启动时报错。
@@ -127,6 +131,7 @@ class Settings(BaseSettings):
             "erp_timeout_seconds": self.erp_timeout_seconds,
             "erp_max_retries": self.erp_max_retries,
             "prompts_dir": str(self.prompts_dir),
+            "harness_config": str(self.harness_config),
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
         }
