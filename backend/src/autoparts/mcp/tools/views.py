@@ -17,13 +17,18 @@ from decimal import Decimal
 from typing import Any
 
 from ...domain.inventory import Inventory
+from ...domain.order import PurchaseOrder
 from ...domain.part import Part
 from ...domain.supplier import Supplier
+from ...domain.views import OrderLineView, OrderStatistics
 from ...shared.pagination import Page
 
 __all__ = [
     "inventory_view",
     "money_out",
+    "order_line_view",
+    "order_statistics_view",
+    "order_view",
     "page_view",
     "part_view",
     "stock_summary",
@@ -123,6 +128,67 @@ def stock_summary(part_id: int, rows: list[Inventory]) -> dict[str, Any]:
             }
             for row in rows
         ],
+    }
+
+
+def order_view(order: PurchaseOrder) -> dict[str, Any]:
+    """订单详情。``allowedNextStatuses`` 是给模型看的：它不该自己推导状态机能往哪走。"""
+    return {
+        "id": order.id,
+        "orderNumber": order.order_number,
+        "status": order.status.label,
+        "statusCode": int(order.status),
+        "itemCount": order.item_count,
+        "totalQuantity": order.total_quantity,
+        "totalAmount": money_out(order.total_amount),
+        "createBy": order.create_by,
+        "createTime": order.create_time.isoformat(sep=" "),
+        "expectedArrivalDate": (
+            order.expected_arrival_date.isoformat() if order.expected_arrival_date else None
+        ),
+        "allowedNextStatuses": [
+            {"statusCode": int(item), "status": item.label}
+            for item in sorted(order.status.allowed_next)
+        ],
+        "lines": [
+            {
+                "partId": detail.part_id,
+                "quantity": detail.quantity,
+                "unitPrice": money_out(detail.unit_price),
+                "amount": money_out(detail.amount),
+            }
+            for detail in order.details
+        ],
+    }
+
+
+def order_line_view(line: OrderLineView) -> dict[str, Any]:
+    """订单明细宽表的一行：订单头 + 明细 + 零部件名，供分析类问题直接聚合。"""
+    return {
+        "orderId": line.order_id,
+        "orderNumber": line.order_number,
+        "partId": line.part_id,
+        "partName": line.part_name,
+        "quantity": line.quantity,
+        "unitPrice": money_out(line.unit_price),
+        "amount": money_out(line.amount),
+        "status": line.status.label,
+        "statusCode": int(line.status),
+        "createTime": line.create_time.isoformat(sep=" "),
+    }
+
+
+def order_statistics_view(stats: OrderStatistics) -> dict[str, Any]:
+    return {
+        "totalOrders": stats.total_orders,
+        "totalAmount": money_out(stats.total_amount),
+        "byStatus": [
+            {"status": status.label, "statusCode": int(status), "count": count}
+            for status, count in stats.by_status
+        ],
+        "averageAmount": (
+            money_out(stats.total_amount / stats.total_orders) if stats.total_orders else "0.00"
+        ),
     }
 
 

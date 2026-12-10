@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date
 
 from ...domain.enums import OrderStatus
-from ...domain.order import OrderDetail, PurchaseOrder
+from ...domain.order import OrderDetail, OrderDraft, PurchaseOrder
 from ...domain.views import OrderLineView, OrderStatistics
 from ...shared.pagination import Page, PageQuery
 from .base import get_or_none, unwrap
@@ -74,8 +74,8 @@ class ErpOrderRepository:
         body = await self._client.get("/api/orders/statistics", params=params or None)
         return to_order_statistics(unwrap(body))
 
-    async def create(self, order: PurchaseOrder) -> PurchaseOrder:
-        body = await self._client.post("/api/orders/create", payload=order_to_payload(order))
+    async def create(self, draft: OrderDraft) -> PurchaseOrder:
+        body = await self._client.post("/api/orders/create", payload=order_to_payload(draft))
         return to_order(unwrap(body))
 
     async def update_details(

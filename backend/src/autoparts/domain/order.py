@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -18,7 +18,7 @@ from .errors import DomainError
 from .money import CENTS, to_money
 from .validation import require_id, require_int, require_text
 
-__all__ = ["OrderDetail", "PurchaseOrder"]
+__all__ = ["OrderDetail", "OrderDraft", "PurchaseOrder"]
 
 #: 订单号：PO + 至少 6 位数字（如 PO20260101001）
 _ORDER_NUMBER = re.compile(r"^PO\d{6,}$")
@@ -53,23 +53,28 @@ class OrderDetail:
         return (self.unit_price * self.quantity).quantize(CENTS, rounding=ROUND_HALF_UP)
 
 
-@dataclass(frozen=True, slots=True)
-class PurchaseOrder:
-    """采购订单。状态变更返回新对象，历史状态由调用方决定要不要留痕。"""
+def default_create_time() -> datetime:
+    """下单时间默认值：本地当前时间（秒级，去掉微秒便于对账）。"""
+    return datetime.now().replace(microsecond=0)
 
-    id: int
+
+@dataclass(frozen=True, slots=True)
+class OrderDraft:
+    """未下单的采购订单：除 id 与状态外与 PurchaseOrder 一致。
+
+    id 由 ERP 分配；状态由 ERP 固定为待审核（新建即提交审批）。字段规则只在这里写一次，
+    PurchaseOrder 构造时借它拿归一化结果——同 PartDraft / SupplierDraft 的做法。
+    """
+
     order_number: str
     details: tuple[OrderDetail, ...]
-    status: OrderStatus
     create_by: str
-    create_time: datetime
     expected_arrival_date: date | None = None
+    create_time: datetime = field(default_factory=default_create_time)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "id", require_id("订单 id", self.id))
         object.__setattr__(self, "order_number", self._check_number(self.order_number))
         object.__setattr__(self, "details", self._check_details(self.details))
-        object.__setattr__(self, "status", OrderStatus.from_erp(self.status))
         object.__setattr__(self, "create_by", require_text("创建人", self.create_by, max_length=50))
         object.__setattr__(self, "create_time", self._check_time(self.create_time))
         object.__setattr__(
@@ -125,6 +130,32 @@ class PurchaseOrder:
         if value < create_time.date():
             raise DomainError(f"预计到货日 {value} 早于下单日期 {create_time.date()}")
         return value
+
+#: OrderDraft 的字段名（顺序固定）。PurchaseOrder 用它把归一化结果抄回来。
+_DRAFT_FIELDS: tuple[str, ...] = tuple(item.name for item in fields(OrderDraft))
+
+
+@dataclass(frozen=True, slots=True)
+class PurchaseOrder:
+    """采购订单。状态变更返回新对象，历史状态由调用方决定要不要留痕。"""
+
+    id: int
+    order_number: str
+    details: tuple[OrderDetail, ...]
+    status: OrderStatus
+    create_by: str
+    create_time: datetime
+    expected_arrival_date: date | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", require_id("订单 id", self.id))
+        object.__setattr__(self, "status", OrderStatus.from_erp(self.status))
+        draft = self.to_draft()
+        for name in _DRAFT_FIELDS:
+            object.__setattr__(self, name, getattr(draft, name))
+
+    def to_draft(self) -> OrderDraft:
+        return OrderDraft(**{name: getattr(self, name) for name in _DRAFT_FIELDS})
 
     # ---------- 派生 ----------
     @property

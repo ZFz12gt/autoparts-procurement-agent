@@ -174,6 +174,21 @@ class OrderStatus(IntEnum):
     def label(self) -> str:
         return self._labels()[self]
 
+    @classmethod
+    def from_label(cls, value: object) -> Self:
+        """中文/英文/数字 → 状态。模型说的是「已审核」，ERP 里是 1，翻译只做一次。"""
+        if isinstance(value, bool):
+            raise DomainError(f"订单状态取值非法：{value!r}，不要用布尔值")
+        if isinstance(value, int):
+            return cls.from_erp(value)
+        if isinstance(value, str):
+            candidate = value.strip()
+            for member, label in cls._labels().items():
+                if candidate in (label, member.name.lower(), str(member.value)):
+                    return member
+        allowed = "、".join(cls._labels().values())
+        raise DomainError(f"订单状态取值非法：{value!r}，只接受 {allowed}")
+
     @property
     def is_terminal(self) -> bool:
         return not self.allowed_next

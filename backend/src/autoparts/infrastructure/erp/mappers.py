@@ -25,7 +25,7 @@ from typing import Any, TypeVar
 from ...domain.enums import BrandLevel, CreditRating, OrderStatus, PartCategory, SupplierStatus
 from ...domain.errors import DomainError
 from ...domain.inventory import Inventory
-from ...domain.order import OrderDetail, PurchaseOrder
+from ...domain.order import OrderDetail, OrderDraft, PurchaseOrder
 from ...domain.part import Part, PartDraft
 from ...domain.supplier import Supplier, SupplierDraft
 from ...domain.views import OrderLineView, OrderStatistics
@@ -314,7 +314,7 @@ def details_to_payload(details: tuple[OrderDetail, ...]) -> list[dict[str, Any]]
     ]
 
 
-def order_to_payload(order: PurchaseOrder) -> dict[str, Any]:
+def order_to_payload(order: PurchaseOrder | OrderDraft) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "orderNumber": order.order_number,
         "orderDetail": details_to_payload(order.details),

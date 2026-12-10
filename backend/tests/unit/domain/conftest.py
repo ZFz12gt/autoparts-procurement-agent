@@ -21,7 +21,7 @@ from autoparts.domain.enums import (
     SupplierStatus,
 )
 from autoparts.domain.inventory import Inventory
-from autoparts.domain.order import OrderDetail, PurchaseOrder
+from autoparts.domain.order import OrderDetail, OrderDraft, PurchaseOrder
 from autoparts.domain.part import Part, PartDraft
 from autoparts.domain.supplier import Supplier, SupplierDraft
 
@@ -120,6 +120,22 @@ def make_supplier_draft() -> Callable[..., SupplierDraft]:
 
     def _make(**overrides: Any) -> SupplierDraft:
         return SupplierDraft(**{**draft_defaults, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_order_draft() -> Callable[..., OrderDraft]:
+    draft_defaults = {
+        key: value
+        for key, value in ORDER_DEFAULTS.items()
+        # 固定日期的订单默认值不能带进草稿：create_time 是「现在」，写死的到货日
+        # 会变成「早于下单日」，测的就不是草稿本身了。
+        if key not in ("id", "status", "create_time", "expected_arrival_date")
+    }
+
+    def _make(**overrides: Any) -> OrderDraft:
+        return OrderDraft(**{**draft_defaults, **overrides})
 
     return _make
 

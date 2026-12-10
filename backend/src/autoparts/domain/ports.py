@@ -19,7 +19,7 @@ from typing import Protocol, runtime_checkable
 from ..shared.pagination import Page, PageQuery
 from .enums import OrderStatus, SupplierStatus
 from .inventory import Inventory
-from .order import OrderDetail, PurchaseOrder
+from .order import OrderDetail, OrderDraft, PurchaseOrder
 from .part import Part, PartDraft
 from .supplier import Supplier, SupplierDraft
 from .views import OrderLineView, OrderStatistics
@@ -99,7 +99,7 @@ class OrderRepository(Protocol):
         self, *, start: date | None = None, end: date | None = None
     ) -> OrderStatistics: ...
 
-    async def create(self, order: PurchaseOrder) -> PurchaseOrder: ...
+    async def create(self, draft: OrderDraft) -> PurchaseOrder: ...
 
     async def update_details(
         self, order_id: int, details: tuple[OrderDetail, ...]

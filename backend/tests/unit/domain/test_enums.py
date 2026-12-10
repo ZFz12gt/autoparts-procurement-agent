@@ -174,3 +174,40 @@ def test_order_status_allowed_next_is_single_step() -> None:
     """状态机每一步只有一个后继：出现分叉就说明业务流程没定清楚。"""
     for status in OrderStatus:
         assert len(status.allowed_next) <= 1
+
+
+# ---------------------------------------------------------------- OrderStatus
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("待审核", OrderStatus.PENDING),
+        ("已审核", OrderStatus.APPROVED),
+        (" 已发货 ", OrderStatus.SHIPPED),
+        ("已收货", OrderStatus.RECEIVED),
+        ("已完成", OrderStatus.COMPLETED),
+        ("approved", OrderStatus.APPROVED),
+        ("2", OrderStatus.SHIPPED),
+        (3, OrderStatus.RECEIVED),
+    ],
+)
+def test_order_status_from_label(label: object, expected: OrderStatus) -> None:
+    """模型说的是「已审核」，ERP 里是 1；翻译只该在枚举里做一次。"""
+    assert OrderStatus.from_label(label) is expected
+
+
+@pytest.mark.parametrize("label", ["随便", "", None, True, 9, 1.5])
+def test_order_status_from_label_rejects_unknown(label: object) -> None:
+    with pytest.raises(DomainError, match="订单状态取值非法"):
+        OrderStatus.from_label(label)
+
+
+def test_order_status_labels_are_chinese() -> None:
+    assert [status.label for status in OrderStatus] == [
+        "待审核",
+        "已审核",
+        "已发货",
+        "已收货",
+        "已完成",
+    ]

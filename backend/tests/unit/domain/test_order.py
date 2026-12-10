@@ -264,3 +264,30 @@ def test_order_default_status_is_pending(make_order: MakeOrder) -> None:
     assert isinstance(make_order(), PurchaseOrder)
     assert isinstance(make_order().details[0], OrderDetail)
     assert make_order(create_time=datetime(2026, 1, 1, tzinfo=UTC)).status is OrderStatus.PENDING
+
+
+# ---------------------------------------------------------------- 草稿（未下单）
+
+
+def test_draft_has_no_id_and_defaults_create_time(make_order_draft: Any) -> None:
+    """下单时间默认取当前时间：新建订单时让调用方填时间只会填错。"""
+    draft = make_order_draft()
+
+    assert not hasattr(draft, "id")
+    assert draft.create_time.tzinfo is None
+    assert abs((datetime.now() - draft.create_time).total_seconds()) < 60
+
+
+def test_draft_rejects_arrival_before_its_own_create_time(make_order_draft: Any) -> None:
+    with pytest.raises(DomainError, match="早于下单日期"):
+        make_order_draft(
+            create_time=datetime(2026, 3, 1, 9, 0),
+            expected_arrival_date=date(2026, 2, 1),
+        )
+
+
+def test_order_to_draft_roundtrip(make_order: Any) -> None:
+    order = make_order()
+
+    assert order.to_draft().order_number == order.order_number
+    assert order.to_draft() == order.to_draft()
