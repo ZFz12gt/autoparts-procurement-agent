@@ -1,0 +1,24 @@
+"""Agent 的图状态 schema。
+
+单独一个模块而不是塞在中间件里：``state_schema`` 是**图**的属性，不是某个中间件的属性。
+写在中间件里会有一个很隐蔽的后果——谁忘了注册那个中间件，往这些字段的写入就被静默丢弃
+（这个坑踩过：``phase`` 没声明时 before_agent 的返回值直接消失，日志里只剩一串
+「非法阶段迁移」）。让 ``build_agent`` 永远带上这份 schema，问题就不存在了。
+"""
+
+from __future__ import annotations
+
+from langchain.agents.middleware import AgentState
+
+__all__ = ["HarnessState"]
+
+
+class HarnessState(AgentState):
+    """在框架默认状态之上，加上 Harness 自己的三个字段。"""
+
+    #: 四阶段之一（planning / executing / reviewing / result）
+    phase: str
+    #: 阶段的展示文案，来自 harness.yaml 的 labels
+    phase_label: str
+    #: 待办清单，由 write_todos 工具写入（见 harness/todos.py）
+    todos: list[dict[str, str]]

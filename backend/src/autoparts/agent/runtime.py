@@ -27,6 +27,7 @@ from langgraph.graph.state import CompiledStateGraph
 from ..shared.errors import BusinessError
 from .llm import get_tool_model
 from .prompts import load_prompt
+from .state import HarnessState
 
 __all__ = ["AgentRuntime", "ask", "build_agent"]
 
@@ -55,6 +56,8 @@ def build_agent(
         system_prompt=prompt if prompt is not None else load_prompt(),
         middleware=list(middlewares),
         checkpointer=checkpointer,
+        # 状态 schema 挂在图上而不是中间件上：漏装中间件时，写入不该被静默丢弃
+        state_schema=HarnessState,
         name="autoparts-agent",
     )
     return AgentRuntime(graph=graph, tools=tuple(tools))

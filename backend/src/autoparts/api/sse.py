@@ -12,6 +12,7 @@
 | tool_start | 开始调工具 | name, arguments |
 | tool_end | 工具返回 | name, ok, preview |
 | phase | 阶段变化 | phase, label |
+| todo_update | 待办清单变化 | todos[] |
 | review | 评审结论 | verdict, reason, attempt |
 | approval | 等待人工审批 | approvalId, tool, arguments, reason |
 | done | 正常结束 | sessionId, answer, toolCalls |
@@ -36,6 +37,7 @@ __all__ = [
     "phase_event",
     "review_event",
     "start_event",
+    "todo_event",
     "token_event",
     "tool_end_event",
     "tool_start_event",
@@ -58,6 +60,12 @@ def start_event(session_id: str) -> str:
 def phase_event(phase: str, label: str) -> str:
     """阶段变化。前端据此画进度条：四段里点亮当前这一段。"""
     return encode("phase", {"phase": phase, "label": label})
+
+
+def todo_event(todos: list[dict[str, str]]) -> str:
+    """待办清单变化。整份下发而不是增量：模型每次提交的都是完整清单，
+    前端整份替换最简单，也就没有「增量合并错位」这类问题。"""
+    return encode("todo_update", {"todos": todos})
 
 
 def approval_event(pending: dict[str, Any]) -> str:

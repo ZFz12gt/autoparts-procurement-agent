@@ -17,6 +17,7 @@ export type ChatEvent =
   | { type: "tool_start"; name: string; args: unknown }
   | { type: "tool_end"; name: string; ok: boolean; preview: string }
   | { type: "phase"; phase: Phase; label: string }
+  | { type: "todo_update"; todos: unknown }
   | { type: "review"; verdict: ReviewVerdict; reason: string; attempt: number }
   | {
       type: "approval";
@@ -72,6 +73,9 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
       if (!PHASES.includes(phase)) return null;
       return { type: "phase", phase, label: str(data.label, phase) };
     }
+    case "todo_update":
+      // 形状校验交给 lib/todos.ts：坏条目整份丢弃会让面板闪一下又消失
+      return { type: "todo_update", todos: data.todos };
     case "review": {
       const verdict = str(data.verdict) as ReviewVerdict;
       if (!VERDICTS.includes(verdict)) return null;

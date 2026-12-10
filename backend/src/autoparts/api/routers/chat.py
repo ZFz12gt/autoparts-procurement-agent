@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Literal
 
@@ -42,6 +43,7 @@ from ..sse import (
     phase_event,
     review_event,
     start_event,
+    todo_event,
     token_event,
     tool_end_event,
     tool_start_event,
@@ -252,6 +254,8 @@ async def _stream(
             elif frame.startswith("phase:"):
                 phase, _, label = frame[len("phase:") :].partition("|")
                 yield phase_event(phase, label or phase)
+            elif frame.startswith("todos:"):
+                yield todo_event(json.loads(frame[len("todos:") :]))
             else:
                 yield frame
     # 被异常兜底接住的工具没有走正常执行路径，on_tool_end 不会触发：这里补上结束帧，
@@ -307,18 +311,40 @@ def _frame(event: Mapping[str, Any]) -> str | tuple[str] | None:
 
 
 def _phase_frame(event: Mapping[str, Any]) -> str | None:
-    """中间件把阶段写进 state，这里从流里读出来。
+    """把 state 更新翻译成 phase / todos 帧。
 
-    依赖 langgraph 的 ``on_chain_stream`` 形状：state 更新会以 chunk 的形式出现。
-    只认带 ``phase`` 的 chunk，其余一律丢弃——所以框架换了别的 chunk 也不会误报。
+    langgraph 的 chunk 有两种形状：中间件写入是**平铺**的（``{"phase": ...}``），
+    节点写入嵌在节点名下面（``{"tools": {"todos": [...]}}``）。只认平铺形状会漏掉
+    工具写的字段——待办就完全到不了前端，而且没有任何报错。所以两层都看。
     """
     chunk = event["data"].get("chunk")
     if not isinstance(chunk, Mapping):
         return None
+
+    todos = _dig(chunk, "todos")
+    if isinstance(todos, list):
+        return f"todos:{json.dumps(todos, ensure_ascii=False)}"
+    # 阶段只认平铺的 chunk：中间件的写入会同时以「平铺」和「中间件名下」两种形状出现，
+    # 两层都收会让每个阶段发两遍，前端进度条看起来像在原地跳。
     phase = chunk.get("phase")
     if not isinstance(phase, str):
         return None
-    return f"phase:{phase}|{chunk.get('phase_label') or phase}"
+    label = chunk.get("phase_label")
+    return f"phase:{phase}|{label if isinstance(label, str) and label else phase}"
+
+
+def _dig(chunk: Mapping[str, Any], key: str) -> Any:
+    """先看平铺，再看一层嵌套（节点名 → 状态增量）。
+
+    工具写 state 是用 ``Command``：它的更新嵌在节点名下（``{"tools": {"todos": ...}}``），
+    只认平铺形状就会漏掉工具写的字段——待办到不了前端，而且没有任何报错。
+    """
+    if key in chunk:
+        return chunk[key]
+    for value in chunk.values():
+        if isinstance(value, Mapping) and key in value:
+            return value[key]
+    return None
 
 
 def _text_of(output: Any) -> str:

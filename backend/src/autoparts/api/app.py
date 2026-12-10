@@ -28,6 +28,7 @@ from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
+from ..agent.harness.todos import todo_tool
 from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.memory import InMemoryMemoryStore, memory_tools
@@ -125,6 +126,8 @@ def create_app(
                 # 文档与表格：产出可下载的文件，模板与转义都在后端，模型只给内容
                 document_tool(artifacts),
                 table_tool(artifacts),
+                # 计划与待办：写进图状态，前端读 state 里的 todos 渲染进度
+                todo_tool(),
             ]
             if skills:
                 extras.append(build_skill_tool(skills))

@@ -22,13 +22,14 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
 from typing import Any
 
-from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
 from ..memory import MemoryStore, format_memories
+from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .config import HarnessConfig
 from .phases import PHASE_LABELS, Phase, PhaseMachine
@@ -38,6 +39,7 @@ from .tool_errors import ToolErrorMiddleware
 __all__ = [
     "ContextInjectionMiddleware",
     "HarnessPhaseMiddleware",
+    "HarnessState",
     "MemoryProvider",
     "MemoryRecallMiddleware",
     "WarmMemoryMiddleware",
@@ -52,17 +54,6 @@ MemoryProvider = Callable[[], Awaitable[str]]
 
 #: 长期记忆注入时的标题前缀，同时用来判断「这条已经注入过了」。
 TAG = "[长期记忆]"
-
-
-class HarnessState(AgentState):
-    """中间件往图状态里加字段，必须在 schema 里声明，否则写入即丢失（静默）。
-
-    这个坑踩过一次：没声明 ``phase`` 时，before_agent 的返回值被丢掉，
-    before_model 拿到的仍是空状态，于是每次钩子都从「未开始」出发、非法迁移一路告警。
-    """
-
-    phase: str
-    phase_label: str
 
 
 class HarnessPhaseMiddleware(AgentMiddleware):

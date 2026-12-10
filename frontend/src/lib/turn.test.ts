@@ -321,3 +321,24 @@ describe("阶段", () => {
     expect(state.phaseLabel).toBe("执行中");
   });
 });
+
+describe("todo_update", () => {
+  it("整份替换待办清单", () => {
+    const first = reduce(EMPTY_TURN, { type: "todo_update", todos: [
+      { content: "查库存", status: "in_progress" },
+    ] });
+    const second = reduce(first, { type: "todo_update", todos: [
+      { content: "查库存", status: "completed" },
+      { content: "比价", status: "pending" },
+    ] });
+
+    expect(second.todos).toHaveLength(2);
+    expect(second.todos.at(0)?.status).toBe("completed");
+  });
+
+  it("坏数据不会把清单清空成 null", () => {
+    const state = reduce(EMPTY_TURN, { type: "todo_update", todos: "oops" });
+
+    expect(state.todos).toEqual([]);
+  });
+});

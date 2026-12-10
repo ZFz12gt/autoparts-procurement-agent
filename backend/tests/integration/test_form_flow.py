@@ -110,6 +110,7 @@ async def test_form_tool_is_available_even_without_mcp() -> None:
         "render_chart",
         "generate_document",
         "generate_table_report",
+        "write_todos",
         "remember",
         "load_skill",
     }

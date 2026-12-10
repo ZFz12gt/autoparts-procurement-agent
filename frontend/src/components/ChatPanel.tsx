@@ -18,6 +18,7 @@ import { parseArtifact } from "@/lib/artifact";
 import { parseChart } from "@/lib/chart";
 import { parseForm } from "@/lib/form";
 import ArtifactCard from "./ArtifactCard";
+import TodoPanel from "./TodoPanel";
 import type { SessionMessage } from "@/lib/history";
 import {
   addUser,
@@ -79,6 +80,7 @@ export default function ChatPanel({
   return (
     <section className="panel">
       <PhaseBar visited={state.visited} current={state.phase} />
+      <TodoPanel todos={state.todos} />
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
         {state.items.map((item) => {

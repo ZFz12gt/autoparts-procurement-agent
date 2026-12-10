@@ -11,6 +11,7 @@
  * 3. 工具卡片按「最后一个同名且还在跑」的匹配，因为一轮里同名工具可能被调多次。
  */
 
+import { parseTodos, type Todo } from "./todos";
 import type { ChatEvent, Phase } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
@@ -35,6 +36,8 @@ export interface TurnState {
   phaseLabel: string;
   /** 这一轮真实经过的阶段（去重、按顺序）：进度条据此区分「已过」与「跳过」。 */
   visited: Phase[];
+  /** 模型写的计划（后端整份下发，这里整份替换）。 */
+  todos: Todo[];
   sessionId: string | null;
   /** 流是否结束（收到 done / error / approval）。界面据此决定能不能再发消息。 */
   settled: boolean;
@@ -47,6 +50,7 @@ export const EMPTY_TURN: TurnState = {
   phase: null,
   phaseLabel: "",
   visited: [],
+  todos: [],
   sessionId: null,
   settled: false,
   pendingApproval: null,
@@ -181,6 +185,9 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
           ? state.visited
           : [...state.visited, event.phase],
       };
+
+    case "todo_update":
+      return { ...state, todos: parseTodos(event.todos) };
 
     case "review":
       if (event.verdict === "timeout") {
