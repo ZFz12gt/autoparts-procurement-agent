@@ -19,6 +19,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.memory import InMemorySaver
 
 from .. import __version__
 from ..agent.harness.config import HarnessConfig, load_harness_config
@@ -73,6 +74,10 @@ def create_app(
 
     ``model`` 是给测试用的：真模型要联网要密钥，而这里要验的是「流怎么走」。
     """
+    # 审批中断必须能把回合存下来等用户点，所以图需要 checkpointer。
+    # 内存版只在单进程内有效：多副本部署要换成 Postgres/Redis saver，否则用户的审批
+    # 请求打到另一个副本时会「找不到等待审批的操作」。
+    checkpointer = InMemorySaver()
     resolved = settings or get_settings()
     source: MCPSource = tool_source if tool_source is not None else resolved.mcp_sse_url
 
@@ -99,6 +104,7 @@ def create_app(
                 middlewares=build_middlewares(
                     harness, warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning"))
                 ),
+                checkpointer=checkpointer,
             )
             app.state.context = AppContext(
                 tools=tuple(tools),

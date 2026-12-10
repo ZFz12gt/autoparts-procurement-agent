@@ -1,27 +1,33 @@
-"""流式对话路由：``POST /api/chat`` → SSE。
+"""流式对话路由：``POST /api/chat`` 与审批恢复 ``POST /api/chat/approval``，都是 SSE。
 
 一个回合里发生的事：
 1. 取会话（没给 sessionId 就新建）；
 2. 把历史消息 + 这次提问交给 Agent，边跑边把 token / 工具调用 / 阶段推给前端；
 3. 需要评审时判一次，打回就带着评审意见再跑一遍（最多 max_iterations 次）；
-4. 结束后把「用户提问 + 最终回答」写回会话。
+4. 写工具要审批：流停在 ``approval`` 事件上等人点，点完用 approval 接口继续同一回合；
+5. 结束后把「用户提问 + 最终回答」写回会话。
 
-第 4 步只存这两条：中间的 AIMessage(tool_calls)、ToolMessage、评审意见都是实现细节，
+第 5 步只存这两条：中间的 AIMessage(tool_calls)、ToolMessage、评审意见都是实现细节，
 存下来会让历史越来越长、把上下文预算吃光，而且下一次对话模型并不需要重看这些。
 
 打回重跑是**整轮重来**，不是「只重写最后一段」：重跑时模型能看到前一次的回答和评审
 意见，但工具会被再调一遍。之所以接受这个代价，是因为省事的做法（把草稿塞回同一个图）
 会让图和对话历史的对应关系变得模糊，出问题时很难解释「这个答案是哪一轮的产物」。
+
+审批走中断（interrupt）而不是「先执行再撤销」：写操作没有撤销语义，只能先停下来问。
+代价是这个回合必须存在 checkpointer 里（thread_id = sessionId），恢复时从断点继续。
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from ...agent.harness.router import route
@@ -29,6 +35,7 @@ from ...shared.errors import AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
 from ..context import AppContext, AppContextDep
 from ..sse import (
+    approval_event,
     done_event,
     error_event,
     phase_event,
@@ -58,6 +65,12 @@ class ChatRequest(BaseModel):
     session_id: str | None = Field(default=None, description="续聊时带上；新会话留空")
 
 
+class ApprovalVote(BaseModel):
+    session_id: str = Field(description="等待审批的会话")
+    approval_id: str = Field(description="approval 事件里给的 approvalId")
+    decision: Literal["approve", "reject"] = Field(description="批准或拒绝")
+
+
 @router.post("/chat")
 async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingResponse:
     """跑一个回合，以 SSE 返回。错误也在流里（流开始后改不了状态码）。"""
@@ -68,12 +81,53 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
             hint="会话可能已过期；不带 sessionId 重新开一个",
         )
     current = session or context.store.create()
+    if await _pending_of(context, current.id) is not None:
+        raise BusinessError(
+            "上一轮操作还在等待审批",
+            hint="先调用 POST /api/chat/approval 批准或拒绝，再继续对话",
+        )
     history = list(current.messages)
     return StreamingResponse(
         _turn(context, current.id, payload.message.strip(), history),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )
+
+
+@router.post("/chat/approval")
+async def approval(payload: ApprovalVote, context: AppContextDep) -> StreamingResponse:
+    """批准/拒绝后继续同一回合。校验 approvalId，防止重复提交或旧页面误批。"""
+    if context.store.get(payload.session_id) is None:
+        raise BusinessError(
+            f"会话 {payload.session_id} 不存在", hint="重新发起一次对话；审批状态不会跨会话保留"
+        )
+    pending = await _pending_of(context, payload.session_id)
+    if pending is None:
+        raise BusinessError(
+            "当前没有等待审批的操作",
+            hint="可能已经处理过，或会话已重开；发新消息即可继续",
+        )
+    if pending["approvalId"] != payload.approval_id:
+        raise BusinessError(
+            "审批编号不匹配",
+            hint="页面上可能是过期的审批卡；用最新的一帧 approval 事件里的 approvalId",
+        )
+    return StreamingResponse(
+        _resume(context, payload.session_id, payload.decision),
+        media_type="text/event-stream",
+        headers=STREAM_HEADERS,
+    )
+
+
+class TurnState:
+    """一次流式执行的产出。用可变对象收集，免得生成器返回值到处传。"""
+
+    __slots__ = ("answer", "pending", "tool_calls")
+
+    def __init__(self) -> None:
+        self.answer = ""
+        self.tool_calls = 0
+        self.pending: dict[str, Any] | None = None
 
 
 async def _turn(
@@ -85,48 +139,29 @@ async def _turn(
     yield start_event(session_id)
     decision = route(message, context.harness)
     messages: list[Any] = [*history, HumanMessage(message)]
-    tool_calls = 0
-    answer = ""
+    turn = TurnState()
     attempt = 0
 
     try:
         while True:
             attempt += 1
-            buffer: list[str] = []
-            # 打回重跑是**新的一次图执行**，状态从零开始。显式把阶段起点置为「规划中」，
-            # 否则重跑的前两个阶段事件会被当成「未开始 → 规划中」重新发一遍，
-            # 前端的进度条看起来像倒退。
             initial: dict[str, Any] = {"messages": messages}
             if attempt > 1:
+                # 打回重跑是**新的一次图执行**，状态从零开始。显式把阶段起点置为
+                # 「规划中」，否则前两个阶段事件会重新发一遍，进度条看起来像倒退。
                 initial["phase"] = "planning"
-            async for event in context.agent.graph.astream_events(initial, version="v2"):
-                frame = _frame(event)
-                if frame is None:
-                    continue
-                if isinstance(frame, tuple):  # 工具计数，不是要发出去的帧
-                    tool_calls += 1
-                    yield frame[0]
-                elif frame == "reset":
-                    buffer.clear()
-                elif frame.startswith("token:"):
-                    text = frame[len("token:") :]
-                    if text:  # 空 token 不发：前端会多出一堆无意义的帧
-                        buffer.append(text)
-                        yield token_event(text)
-                elif frame.startswith("phase:"):
-                    phase, _, label = frame[len("phase:") :].partition("|")
-                    yield phase_event(phase, label or phase)
-                else:
-                    yield frame
+            async for frame in _stream(context, session_id, initial, turn):
+                yield frame
 
-            answer = "".join(buffer).strip()
-            if not answer:
-                # 模型没吐字（例如只回了一条带 tool_calls 的空消息）：与其给空答案，
-                # 不如明确告诉前端这一轮没有产出。
-                yield error_event(BusinessError("模型没有给出回答", hint="换个说法再问一次"))
+            if turn.pending is not None:
+                # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了
+                context.store.append(session_id, [HumanMessage(message)])
+                yield approval_event(turn.pending)
+                return
+            if not turn.answer:
+                yield _no_answer()
                 return
             reviewer = context.reviewer
-            # 评审开关 + 次数上限：上限到了就带着当前答案收工，不让用户无限等
             if (
                 reviewer is None
                 or not decision.should_review
@@ -135,7 +170,7 @@ async def _turn(
                 break
 
             outcome = await reviewer.evaluate(
-                question=message, answer=answer, task_type=decision.task_type
+                question=message, answer=turn.answer, task_type=decision.task_type
             )
             yield review_event(outcome.verdict.value, outcome.reason, attempt)
             if outcome.passed:
@@ -143,7 +178,7 @@ async def _turn(
             # 带着评审意见重跑：把上一轮的回答留在历史里，模型才知道要改什么
             messages = [
                 *messages,
-                AIMessage(content=answer),
+                AIMessage(content=turn.answer),
                 HumanMessage(content=f"评审意见：{outcome.reason}\n请据此修正后重新作答。"),
             ]
     except AppError as exc:
@@ -152,13 +187,99 @@ async def _turn(
         return
     except Exception as exc:  # 边界：流里的异常只能变成一帧，不能变成 500
         logger.exception("chat crashed: %s", exc)
-        yield error_event(
-            InfrastructureError("对话中断", hint="可重试一次；仍失败请附上 request_id 反馈")
-        )
+        yield _crashed()
         return
 
-    context.store.append(session_id, [HumanMessage(message), AIMessage(answer)])
-    yield done_event(session_id, answer, tool_calls)
+    context.store.append(session_id, [HumanMessage(message), AIMessage(turn.answer)])
+    yield done_event(session_id, turn.answer, turn.tool_calls)
+
+
+async def _resume(context: AppContext, session_id: str, decision: str) -> AsyncIterator[str]:
+    """从断点继续。恢复后**不再评审**：这一轮的主体已经在审批前跑完了，
+    再打回会变成「批了又重做」，与用户的确认动作冲突。"""
+    yield start_event(session_id)
+    turn = TurnState()
+    try:
+        async for frame in _stream(context, session_id, Command(resume=decision), turn):
+            yield frame
+        if turn.pending is not None:  # 一回合里有第二个写工具
+            yield approval_event(turn.pending)
+            return
+        if not turn.answer:
+            yield _no_answer()
+            return
+    except AppError as exc:
+        logger.warning("approval resume failed: %s", exc)
+        yield error_event(exc)
+        return
+    except Exception as exc:  # 边界：同上
+        logger.exception("approval resume crashed: %s", exc)
+        yield _crashed()
+        return
+
+    context.store.append(session_id, [AIMessage(turn.answer)])
+    yield done_event(session_id, turn.answer, turn.tool_calls)
+
+
+async def _stream(
+    context: AppContext,
+    session_id: str,
+    payload: Any,
+    turn: TurnState,
+) -> AsyncIterator[str]:
+    """把图的执行翻译成 SSE 帧，并把结果收进 ``turn``。"""
+    buffer: list[str] = []
+    tool_calls = 0
+    config: RunnableConfig = {"configurable": {"thread_id": session_id}}
+    async for event in context.agent.graph.astream_events(
+        payload, config=config, version="v2"
+    ):
+        frame = _frame(event)
+        if frame is None:
+            continue
+        if isinstance(frame, tuple):  # 工具计数，不是要发出去的帧
+            tool_calls += 1
+            yield frame[0]
+        elif frame == "reset":
+            buffer.clear()
+        elif frame.startswith("token:"):
+            text = frame[len("token:") :]
+            if text:  # 空 token 不发：前端会多出一堆无意义的帧
+                buffer.append(text)
+                yield token_event(text)
+        elif frame.startswith("phase:"):
+            phase, _, label = frame[len("phase:") :].partition("|")
+            yield phase_event(phase, label or phase)
+        else:
+            yield frame
+
+    turn.answer = "".join(buffer).strip()
+    turn.tool_calls = tool_calls
+    turn.pending = await _pending_of(context, session_id)
+
+
+async def _pending_of(context: AppContext, session_id: str) -> dict[str, Any] | None:
+    """从图状态里读「有没有中断在等审批」。没有 checkpointer 时永远返回 None。"""
+    state = await context.agent.graph.aget_state({"configurable": {"thread_id": session_id}})
+    for task in getattr(state, "tasks", ()):
+        for item in getattr(task, "interrupts", ()):
+            value = item.value
+            if not isinstance(value, Mapping) or value.get("kind") != "approval":
+                continue
+            return {**value, "approvalId": str(getattr(item, "id", ""))}
+    return None
+
+
+def _no_answer() -> str:
+    # 模型没吐字（例如只回了一条带 tool_calls 的空消息）：与其给空答案，
+    # 不如明确告诉前端这一轮没有产出。
+    return error_event(BusinessError("模型没有给出回答", hint="换个说法再问一次"))
+
+
+def _crashed() -> str:
+    return error_event(
+        InfrastructureError("对话中断", hint="可重试一次；仍失败请附上 request_id 反馈")
+    )
 
 
 def _frame(event: Mapping[str, Any]) -> str | tuple[str] | None:

@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool
 
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
+from .approval import ApprovalMiddleware
 from .config import HarnessConfig
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
@@ -158,14 +159,17 @@ def build_middlewares(
     *,
     warm_memory: MemoryProvider | None = None,
     today: Callable[[], date] = date.today,
+    approval: bool = True,
 ) -> list[AgentMiddleware]:
-    """装配中间件。**顺序即执行顺序**：上下文 → 预热 → 阶段。"""
+    """装配中间件。**顺序即执行顺序**：上下文 → 预热 → 阶段 → 审批。"""
     middlewares: list[AgentMiddleware] = [
         ContextInjectionMiddleware(config, today=today),
     ]
     if warm_memory is not None:
         middlewares.append(WarmMemoryMiddleware(warm_memory))
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
+    if approval:
+        middlewares.append(ApprovalMiddleware())
     return middlewares
 
 

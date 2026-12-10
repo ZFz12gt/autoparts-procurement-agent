@@ -56,3 +56,66 @@ def test_chunk_text_joins_text_blocks_only() -> None:
 def test_chunk_text_tolerates_unexpected_content() -> None:
     assert _chunk_text({"data": {"chunk": type("C", (), {"content": 42})()}}) == ""
     assert _chunk_text({"data": {}}) == ""
+
+
+# ---------------------------------------------------------------- 读取中断
+
+
+class _Interrupt:
+    def __init__(self, id_: str, value: Any) -> None:
+        self.id = id_
+        self.value = value
+
+
+class _Task:
+    def __init__(self, *interrupts: _Interrupt) -> None:
+        self.interrupts = interrupts
+
+
+class _State:
+    def __init__(self, *tasks: _Task) -> None:
+        self.tasks = tasks
+
+
+class _Graph:
+    def __init__(self, state: _State) -> None:
+        self._state = state
+
+    async def aget_state(self, config: Any) -> _State:
+        return self._state
+
+
+class _Context:
+    def __init__(self, state: _State) -> None:
+        self.agent = type("A", (), {"graph": _Graph(state)})()
+
+
+async def test_pending_reads_the_approval_interrupt() -> None:
+    from autoparts.api.routers.chat import _pending_of
+
+    state = _State(
+        _Task(
+            _Interrupt("i1", {"kind": "approval", "tool": "order_create", "reason": "创建订单"}),
+        )
+    )
+
+    pending = await _pending_of(_Context(state), "session-1")  # type: ignore[arg-type]
+
+    assert pending is not None
+    assert pending["approvalId"] == "i1"
+    assert pending["tool"] == "order_create"
+
+
+async def test_pending_skips_non_approval_interrupts() -> None:
+    """别的用途的中断（未来可能有）不该被当成审批卡。"""
+    from autoparts.api.routers.chat import _pending_of
+
+    state = _State(_Task(_Interrupt("i1", {"kind": "question"}), _Interrupt("i2", "裸字符串")))
+
+    assert await _pending_of(_Context(state), "s") is None  # type: ignore[arg-type]
+
+
+async def test_pending_is_none_without_tasks() -> None:
+    from autoparts.api.routers.chat import _pending_of
+
+    assert await _pending_of(_Context(_State()), "s") is None  # type: ignore[arg-type]

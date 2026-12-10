@@ -13,6 +13,7 @@
 | tool_end | 工具返回 | name, ok, preview |
 | phase | 阶段变化 | phase, label |
 | review | 评审结论 | verdict, reason, attempt |
+| approval | 等待人工审批 | approvalId, tool, arguments, reason |
 | done | 正常结束 | sessionId, answer, toolCalls |
 | error | 流中断 | code, errorType, message, hint |
 
@@ -28,6 +29,7 @@ from typing import Any
 from ..shared.errors import AppError
 
 __all__ = [
+    "approval_event",
     "done_event",
     "encode",
     "error_event",
@@ -56,6 +58,14 @@ def start_event(session_id: str) -> str:
 def phase_event(phase: str, label: str) -> str:
     """阶段变化。前端据此画进度条：四段里点亮当前这一段。"""
     return encode("phase", {"phase": phase, "label": label})
+
+
+def approval_event(pending: dict[str, Any]) -> str:
+    """等待审批。这是**回合的临时终点**：流到此结束，但不再有 done。
+
+    前端据此弹审批卡；用户点完之后走 ``POST /api/chat/approval`` 继续同一回合。
+    """
+    return encode("approval", pending)
 
 
 def review_event(verdict: str, reason: str, attempt: int) -> str:
