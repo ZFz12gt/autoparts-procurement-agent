@@ -34,7 +34,7 @@
 
 ## Phase 2 · MCP 层
 
-- [ ] **C13** `feat(shared): 工具返回信封与输出预算`
+- [x] **C13** `feat(shared): 工具返回信封与输出预算`
 - [ ] **C14** `feat(mcp): Server 骨架与依赖注入`
 - [ ] **C15** `feat(mcp): 零部件查询工具(5)`
 - [ ] **C16** `feat(mcp): 供应商工具(5)`
