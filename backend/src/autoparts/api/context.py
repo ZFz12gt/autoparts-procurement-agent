@@ -18,6 +18,7 @@ from langchain_core.tools import BaseTool
 
 from ..agent.harness.config import HarnessConfig
 from ..agent.harness.review_gate import ReviewGate
+from ..agent.memory import MemoryStore
 from ..agent.runtime import AgentRuntime
 from ..shared.errors import InfrastructureError
 from .session import ConversationStore
@@ -34,6 +35,7 @@ class AppContext:
     store: ConversationStore
     agent: AgentRuntime
     harness: HarnessConfig
+    memory: MemoryStore
     reviewer: ReviewGate | None = None
 
     @property

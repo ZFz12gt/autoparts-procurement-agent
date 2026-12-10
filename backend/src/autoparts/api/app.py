@@ -28,6 +28,7 @@ from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
+from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.subagents import build_delegate_tool
@@ -96,6 +97,8 @@ def create_app(
 
         async with AsyncExitStack() as stack:
             harness = load_harness_config(settings=resolved)
+            # 长期记忆：跨会话的稳定偏好（进程内实现，重启即忘）
+            memory = InMemoryMemoryStore()
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
@@ -104,7 +107,7 @@ def create_app(
             resolved_model = model or get_tool_model()
             # 没有工具就没有数据源：这时开分析子 Agent 只会让它凭印象编数字，
             # 所以降级模式下只保留交互工具（问用户要字段）。
-            extras = [*interaction_tools()]
+            extras = [*interaction_tools(), *memory_tools(memory)]
             if tools:
                 extras.append(build_delegate_tool(tools, model=resolved_model))
             agent = build_agent(
@@ -112,7 +115,9 @@ def create_app(
                 model=resolved_model,
                 prompt=prompt,
                 middlewares=build_middlewares(
-                    harness, warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning"))
+                    harness,
+                    warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning")),
+                    memory=memory,
                 ),
                 checkpointer=checkpointer,
             )
@@ -122,6 +127,7 @@ def create_app(
                 store=store or InMemoryConversationStore(),
                 agent=agent,
                 harness=harness,
+                memory=memory,
                 reviewer=_make_reviewer(harness, resolved),
             )
             logger.info(

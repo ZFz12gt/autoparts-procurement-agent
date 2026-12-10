@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool
 
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
+from ..memory import MemoryStore, format_memories
 from .approval import ApprovalMiddleware
 from .config import HarnessConfig
 from .phases import PHASE_LABELS, Phase, PhaseMachine
@@ -37,6 +38,7 @@ __all__ = [
     "ContextInjectionMiddleware",
     "HarnessPhaseMiddleware",
     "MemoryProvider",
+    "MemoryRecallMiddleware",
     "WarmMemoryMiddleware",
     "build_middlewares",
     "warm_memory_from_tool",
@@ -46,6 +48,9 @@ logger = get_logger(__name__)
 
 #: 记忆预热的数据源：返回一段可直接塞进上下文的摘要，失败则跳过。
 MemoryProvider = Callable[[], Awaitable[str]]
+
+#: 长期记忆注入时的标题前缀，同时用来判断「这条已经注入过了」。
+TAG = "[长期记忆]"
 
 
 class HarnessState(AgentState):
@@ -158,19 +163,46 @@ def build_middlewares(
     config: HarnessConfig,
     *,
     warm_memory: MemoryProvider | None = None,
+    memory: MemoryStore | None = None,
     today: Callable[[], date] = date.today,
     approval: bool = True,
 ) -> list[AgentMiddleware]:
-    """装配中间件。**顺序即执行顺序**：上下文 → 预热 → 阶段 → 审批。"""
+    """装配中间件。**顺序即执行顺序**：上下文 → 长期记忆 → 预热 → 阶段 → 审批。"""
     middlewares: list[AgentMiddleware] = [
         ContextInjectionMiddleware(config, today=today),
     ]
+    if memory is not None:
+        middlewares.append(MemoryRecallMiddleware(memory))
     if warm_memory is not None:
         middlewares.append(WarmMemoryMiddleware(warm_memory))
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
     if approval:
         middlewares.append(ApprovalMiddleware())
     return middlewares
+
+
+class MemoryRecallMiddleware(AgentMiddleware):
+    """按本轮提问召回长期记忆，注入成一条系统消息。
+
+    注入位置在上下文之后、阶段之前：模型先看日期和任务类型，再看「用户以前说过什么」。
+    没有命中就不注入——空的「长期记忆」标题只会白占 token。
+    """
+
+    def __init__(self, store: MemoryStore, *, limit: int = 3) -> None:
+        super().__init__()
+        self._store = store
+        self._limit = limit
+
+    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        if _already_injected(state, tag=TAG):
+            return None
+        question = _last_user_text(state)
+        if not question:
+            return None
+        records = self._store.recall(question, limit=self._limit)
+        if not records:
+            return None
+        return {"messages": [SystemMessage(content=f"{TAG}\n{format_memories(records)}")]}
 
 
 def warm_memory_from_tool(tool: BaseTool | None) -> MemoryProvider | None:
@@ -209,6 +241,14 @@ def _machine_of(state: Any) -> PhaseMachine:
 
 def _messages_of(state: Any) -> Sequence[BaseMessage]:
     return state.get("messages", ()) if isinstance(state, dict) else ()
+
+
+def _last_user_text(state: Any) -> str:
+    """取最后一条用户消息：记忆召回要看「这次问的是什么」，不是第一条。"""
+    for message in reversed(_messages_of(state)):
+        if isinstance(message, HumanMessage) and isinstance(message.content, str):
+            return message.content
+    return ""
 
 
 def _decision_of(state: Any, config: HarnessConfig) -> RouteDecision:

@@ -1,0 +1,205 @@
+"""长期记忆：写入、召回打分、注入。
+
+召回的质量全靠打分规则，所以这里对「命中什么、不命中什么、同分怎么办」都有断言。
+"""
+
+from __future__ import annotations
+
+import pytest
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from autoparts.agent.harness.config import DEFAULT_CONFIG
+from autoparts.agent.harness.middlewares import MemoryRecallMiddleware, build_middlewares
+from autoparts.agent.memory import (
+    MAX_LENGTH,
+    InMemoryMemoryStore,
+    bigrams,
+    format_memories,
+    memory_tools,
+)
+from autoparts.shared.errors import ParamError
+
+
+def store_with(*texts: str) -> InMemoryMemoryStore:
+    store = InMemoryMemoryStore()
+    for text in texts:
+        store.remember(text)
+    return store
+
+
+# ---------------------------------------------------------------- 打分
+
+
+def test_bigrams_ignore_whitespace() -> None:
+    assert bigrams("刹车 片") == bigrams("刹车片") == {"刹车", "车片"}
+
+
+def test_bigrams_of_short_text() -> None:
+    assert bigrams("A") == {"A"}
+    assert bigrams("") == set()
+
+
+# ---------------------------------------------------------------- 写入
+
+
+def test_remember_and_list() -> None:
+    store = store_with("下单默认现结")
+
+    assert [record.text for record in store.all()] == ["下单默认现结"]
+    assert store.all()[0].id
+
+
+def test_remember_rejects_empty() -> None:
+    with pytest.raises(ParamError):
+        InMemoryMemoryStore().remember("   ")
+
+
+def test_remember_rejects_too_long() -> None:
+    with pytest.raises(ParamError) as excinfo:
+        InMemoryMemoryStore().remember("长" * (MAX_LENGTH + 1))
+
+    # 原因在 message 里（一句话），hint 给的是「怎么改」
+    assert "太长" in str(excinfo.value.message)
+    assert "200" in str(excinfo.value.to_dict()["hint"])
+
+
+def test_remember_is_idempotent() -> None:
+    """同一句话记两次没有意义——去重后只留一条，且返回同一条记录。"""
+    store = InMemoryMemoryStore()
+    first = store.remember("优先曼牌")
+    second = store.remember("  优先曼牌  ")
+
+    assert first.id == second.id
+    assert len(store.all()) == 1
+
+
+def test_oldest_record_is_evicted() -> None:
+    store = InMemoryMemoryStore(max_records=2)
+    store.remember("第一条")
+    store.remember("第二条")
+    store.remember("第三条")
+
+    assert [record.text for record in store.all()] == ["第二条", "第三条"]
+
+
+# ---------------------------------------------------------------- 召回
+
+
+def test_recall_matches_shared_phrases() -> None:
+    store = store_with("下单默认现结", "优先从曼牌采购", "供应商 4 号不要再用了")
+
+    remembered = [record.text for record in store.recall("下单用哪个供应商？")]
+
+    assert "下单默认现结" in remembered
+
+
+def test_recall_returns_empty_when_nothing_matches() -> None:
+    store = store_with("下单默认现结")
+
+    assert store.recall("今天天气怎么样") == ()
+
+
+def test_recall_respects_the_limit() -> None:
+    store = store_with("下单默认现结", "下单用曼牌", "下单要提前三天", "下单走审批")
+
+    assert len(store.recall("下单", limit=2)) == 2
+
+
+def test_recall_prefers_the_better_match() -> None:
+    """命中二元组多的排前面：否则「越相关越靠前」只是口号。"""
+    store = store_with("现结", "下单默认现结优先用曼牌")
+
+    assert store.recall("下单默认现结")[0].text == "下单默认现结优先用曼牌"
+
+
+def test_recall_is_empty_for_blank_query() -> None:
+    assert store_with("下单默认现结").recall("   ") == ()
+
+
+def test_format_memories_renders_bullets() -> None:
+    records = store_with("下单默认现结", "优先曼牌").all()
+
+    assert format_memories(records).startswith("- 下单默认现结")
+
+
+# ---------------------------------------------------------------- 工具
+
+
+def test_remember_tool_writes_into_the_store() -> None:
+    store = InMemoryMemoryStore()
+    (remember,) = memory_tools(store)
+
+    assert "已记住" in remember.invoke({"text": "下单默认现结"})
+    assert len(store.all()) == 1
+
+
+def test_remember_tool_reports_rejection_instead_of_raising() -> None:
+    """工具返回一句人话，模型才知道为什么没记住——抛异常会打断整个回合。"""
+    (remember,) = memory_tools(InMemoryMemoryStore())
+
+    assert "没记住" in remember.invoke({"text": "   "})
+
+
+def test_remember_tool_warns_against_storing_numbers() -> None:
+    (remember,) = memory_tools(InMemoryMemoryStore())
+
+    assert "不要记" in (remember.description or "")
+
+
+# ---------------------------------------------------------------- 注入
+
+
+def test_middleware_injects_recalled_memories() -> None:
+    store = store_with("下单默认现结")
+    middleware = MemoryRecallMiddleware(store)
+
+    update = middleware.before_agent({"messages": [HumanMessage("下单要现结吗")]}, None)
+
+    assert update is not None
+    assert isinstance(update["messages"][0], SystemMessage)
+    assert "下单默认现结" in update["messages"][0].content
+
+
+def test_middleware_injects_nothing_when_nothing_matches() -> None:
+    middleware = MemoryRecallMiddleware(store_with("下单默认现结"))
+
+    assert middleware.before_agent({"messages": [HumanMessage("今天天气")]}, None) is None
+
+
+def test_middleware_injects_nothing_without_a_question() -> None:
+    middleware = MemoryRecallMiddleware(store_with("下单默认现结"))
+
+    assert middleware.before_agent({"messages": []}, None) is None
+
+
+def test_middleware_uses_the_latest_question() -> None:
+    """多轮对话里要看「这次问什么」，不是第一条。"""
+    middleware = MemoryRecallMiddleware(store_with("优先曼牌"))
+    state = {
+        "messages": [HumanMessage("昨天问了库存"), HumanMessage("曼牌的件还有吗")],
+    }
+
+    update = middleware.before_agent(state, None)
+
+    assert update is not None
+
+
+def test_middleware_does_not_inject_twice() -> None:
+    middleware = MemoryRecallMiddleware(store_with("下单默认现结"))
+    first = middleware.before_agent({"messages": [HumanMessage("下单")]}, None)
+    assert first is not None
+
+    state = {"messages": [HumanMessage("下单"), *first["messages"]]}
+
+    assert middleware.before_agent(state, None) is None
+
+
+def test_memory_middleware_is_built_only_when_a_store_is_given() -> None:
+    without = [type(item).__name__ for item in build_middlewares(DEFAULT_CONFIG)]
+    with_memory = [
+        type(item).__name__
+        for item in build_middlewares(DEFAULT_CONFIG, memory=InMemoryMemoryStore())
+    ]
+
+    assert "MemoryRecallMiddleware" not in without
+    assert with_memory[1] == "MemoryRecallMiddleware"
