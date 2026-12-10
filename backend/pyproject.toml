@@ -9,9 +9,11 @@ description = "汽车零部件智能采购助手（Auto Parts Procurement Agent�
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
+    "fastapi>=0.115",
     "httpx>=0.28",
     "pydantic-settings>=2.4",
     "structlog>=24.1",
+    "uvicorn>=0.30",
 ]
 
 # 运行期依赖随功能提交逐步引入（一功能一提交），不在初始化时一次性堆满。
