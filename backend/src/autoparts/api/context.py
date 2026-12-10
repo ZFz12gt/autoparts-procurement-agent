@@ -1,0 +1,48 @@
+"""应用级依赖容器。
+
+为什么要有它：工具列表、提示词、会话存储这些东西是**进程级**的（启动一次、服务整个
+生命周期），不是请求级的。塞进 app.state 里裸着用，每个路由都要写一遍
+``getattr(request.app.state, "tools", [])``——少一个默认值就是一次 AttributeError 变 500。
+
+所以启动时装配成一个不可变对象，路由通过依赖注入拿：拿不到就是「应用没起来」，
+而不是「某个字段是 None」。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import Depends, Request
+from langchain_core.tools import BaseTool
+
+from ..shared.errors import InfrastructureError
+from .session import ConversationStore
+
+__all__ = ["AppContext", "get_context"]
+
+
+@dataclass(frozen=True, slots=True)
+class AppContext:
+    """一次进程启动的产物。工具为空表示降级模式（MCP 不可用），不是错误。"""
+
+    tools: tuple[BaseTool, ...]
+    prompt: str
+    store: ConversationStore
+
+    @property
+    def tools_ready(self) -> bool:
+        return bool(self.tools)
+
+
+def get_context(request: Request) -> AppContext:
+    context = getattr(request.app.state, "context", None)
+    if not isinstance(context, AppContext):  # pragma: no cover - 只在 lifespan 未执行时
+        raise InfrastructureError(
+            "应用尚未初始化完成",
+            hint="lifespan 没跑完就被请求了：确认启动日志里没有异常",
+        )
+    return context
+
+
+AppContextDep = Annotated[AppContext, Depends(get_context)]
