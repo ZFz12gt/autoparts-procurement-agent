@@ -1,0 +1,37 @@
+# 提交前钩子：与 CI 同一套工具，避免「本地绿、CI 红」
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+        files: ^backend/
+      - id: ruff-format
+        files: ^backend/
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy（类型检查）
+        entry: bash -c 'cd backend && uv run mypy'
+        language: system
+        pass_filenames: false
+        files: ^backend/src/
+
+      - id: import-linter
+        name: import-linter（分层契约）
+        entry: bash -c 'cd backend && uv run lint-imports ../.importlinter'
+        language: system
+        pass_filenames: false
+        files: ^backend/src/

@@ -1,0 +1,62 @@
+; NOTE: keep this file pure ASCII. import-linter reads it with the system locale
+; encoding (cp936 on zh-CN Windows) and crashes on UTF-8 comments.
+;
+; Layering: api -> agent -> infrastructure -> domain
+[importlinter]
+root_package = autoparts
+; required when a forbidden contract lists third-party modules
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Layering: api -> agent -> infrastructure -> domain
+type = layers
+layers =
+    autoparts.api
+    autoparts.agent
+    autoparts.infrastructure
+    autoparts.domain
+
+; domain is pure: no frameworks, no IO, no outer layers
+[importlinter:contract:domain-pure]
+name = domain must not depend on frameworks or outer layers
+type = forbidden
+source_modules =
+    autoparts.domain
+forbidden_modules =
+    autoparts.api
+    autoparts.agent
+    autoparts.infrastructure
+    autoparts.mcp
+    fastapi
+    fastmcp
+    langchain
+    langchain_core
+    langgraph
+    deepagents
+    pymongo
+    motor
+    httpx
+    pydantic
+
+; agent must not depend on inbound adapters
+[importlinter:contract:agent-no-inbound]
+name = agent must not depend on inbound adapters
+type = forbidden
+source_modules =
+    autoparts.agent
+forbidden_modules =
+    autoparts.api
+    autoparts.mcp
+
+; shared is a cross-cutting leaf: no business layers
+[importlinter:contract:shared-leaf]
+name = shared must not depend on business layers
+type = forbidden
+source_modules =
+    autoparts.shared
+forbidden_modules =
+    autoparts.api
+    autoparts.agent
+    autoparts.domain
+    autoparts.infrastructure
+    autoparts.mcp
