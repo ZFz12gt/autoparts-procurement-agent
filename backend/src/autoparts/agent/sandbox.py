@@ -8,7 +8,8 @@
 1. **默认关闭**（``SANDBOX_ENABLED``）。能力默认开着的系统，早晚会有人被它咬到。
 2. **静态白名单**：禁 import 危险模块、禁文件读写、禁 exec/eval/dunder。挡不住特意构造的
    攻击，但它能挡住「顺手写了一段读文件的代码」——这才是实际发生率最高的那类。
-3. **容器隔离**：``--network none --memory 256m --pids-limit 64 --read-only``，
+3. **容器隔离**：``--network none --memory 256m --pids-limit 64 --read-only``、
+   ``--cap-drop ALL``、``--security-opt no-new-privileges``，
    按能力裁剪，而不是按黑名单。
 4. **超时 + 输出截断**：死循环要能被杀掉，输出不能把上下文塞满。
 
@@ -121,8 +122,17 @@ async def _run_process(
     )
 
 
+#: 同时最多几个容器。每个容器 0.5 核、256M，四个并发就已经吃掉 2 核 1G；
+#: 而这条工具的调用频率本该很低（只有「心算不可靠」时才用）。
+MAX_CONCURRENT = 2
+
+
 class DockerSandbox:
-    """一次一个容器的执行器。容器参数就是安全边界，改之前先想清楚。"""
+    """一次一个容器的执行器。容器参数就是安全边界，改之前先想清楚。
+
+    并发用信号量卡住，而不是排队攒到内存里：模型连续调十次 run_python 时，
+    我们希望它**变慢**，而不是把宿主机同时拉起十个容器。
+    """
 
     def __init__(
         self,
@@ -130,10 +140,12 @@ class DockerSandbox:
         image: str = "python:3.13-slim",
         timeout: float = 5.0,
         runner: Runner = _run_process,
+        max_concurrent: int = MAX_CONCURRENT,
     ) -> None:
         self._image = image
         self._timeout = timeout
         self._runner = runner
+        self._slots = asyncio.Semaphore(max_concurrent)
 
     def argv(self) -> list[str]:
         return [
@@ -148,6 +160,10 @@ class DockerSandbox:
             "--pids-limit",
             "64",  # 防 fork 炸弹
             "--read-only",  # 根文件系统只读，写不出文件
+            "--cap-drop",
+            "ALL",  # 一个 capability 都不给：算账用不到任何特权
+            "--security-opt",
+            "no-new-privileges",  # 不给 setuid 提权的机会
             "--tmpfs",
             "/tmp:size=16m",  # noqa: S108 - 容器内的 /tmp，且限了大小
             "--cpus",
@@ -158,6 +174,10 @@ class DockerSandbox:
         ]
 
     async def run(self, code: str) -> SandboxResult:
+        async with self._slots:
+            return await self._run_one(code)
+
+    async def _run_one(self, code: str) -> SandboxResult:
         try:
             exit_code, out, err = await self._runner(self.argv(), code, self._timeout)
         except TimeoutError as exc:

@@ -7,6 +7,8 @@ Docker 缺失时会不会偷偷降级成直接执行。
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from autoparts.agent.sandbox import (
@@ -242,3 +244,34 @@ async def test_process_runner_kills_on_deadline() -> None:
         await _run_process([sys.executable, "-c", "import time; time.sleep(30)"], "", 0.3)
 
     assert time.monotonic() - started < 10  # 确实被打断了，没有等满 30 秒
+
+
+# ---------------------------------------------------------------- 并发与权限
+
+
+def test_container_drops_all_capabilities() -> None:
+    """默认镜像自带一堆 capability；算账一个都用不到，那就一个都不给。"""
+    argv = DockerSandbox().argv()
+
+    assert argv[argv.index("--cap-drop") + 1] == "ALL"
+    assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
+
+
+async def test_concurrency_is_capped() -> None:
+    """模型连调十次时希望它变慢，而不是同时拉起十个容器。"""
+    running = 0
+    peak = 0
+
+    async def runner(_argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        return 0, "ok", ""
+
+    sandbox = DockerSandbox(runner=runner, max_concurrent=2)
+
+    await asyncio.gather(*(sandbox.run("print(1)") for _ in range(6)))
+
+    assert peak == 2
