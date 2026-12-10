@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "汽车零部件智能采购助手（Auto Parts Procurement Agent）"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-dependencies = []
+dependencies = [
+    "pydantic-settings>=2.4",
+]
 
 # 运行期依赖随功能提交逐步引入（一功能一提交），不在初始化时一次性堆满。
 [dependency-groups]
@@ -39,7 +41,7 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]                     # 测试里 assert 是正常写法
+"tests/**" = ["S101", "S104", "S105", "S106"]  # 测试里必然有假密钥与假监听地址
 "tasks.py" = ["S603", "S607"]  # 开发任务脚本需要调用本地工具
 
 [tool.ruff.lint.isort]

@@ -1,0 +1,142 @@
+"""集中式配置：全项目唯一读取环境变量的地方。
+
+设计约束：
+1. 只有本模块可以读环境变量（CI 用 ruff 的 `os` 用法约束 + code review 保证），
+   其余模块一律通过 `get_settings()` 拿配置，避免散落的 os.getenv 变成隐性约定。
+2. 缺必填项在**启动时**就报错，而不是拖到第一次请求才 500。
+3. 字段名与 .env 变量名一一对应（pydantic-settings 大小写不敏感匹配），
+   不做 alias 映射——alias 是第二份真相，改一处忘一处就会静默读错配置。
+4. 密钥用 SecretStr：日志、repr、异常信息里都拿不到明文。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .shared.errors import ConfigError
+
+#: backend/.env（与 cwd 无关，避免在子目录里跑就漏读配置）
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+_LOOPBACK = "127.0.0.1"
+
+
+class Settings(BaseSettings):
+    """运行期配置。字段名即环境变量名（小写形式）。"""
+
+    model_config = SettingsConfigDict(
+        env_file_encoding="utf-8",
+        extra="ignore",  # 未声明的环境变量（PATH 等）不应报错
+        frozen=True,  # 配置不可变：谁都不许中途改一个字段再跑
+    )
+
+    # ---------- 应用 ----------
+    app_env: Literal["dev", "prod"] = "dev"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # ---------- LLM ----------
+    # 必填且无默认值：没有密钥就跑不起来，越早暴露越好。
+    deepseek_api_key: SecretStr
+    llm_model: str = "deepseek-chat"
+    llm_base_url: str = "https://api.deepseek.com"
+
+    # ---------- ERP 后端 ----------
+    erp_base_url: str = "http://127.0.0.1:8081"
+    erp_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    erp_max_retries: int = Field(default=2, ge=0, le=5)
+
+    # ---------- MCP Server ----------
+    # MCP Server
+    mcp_host: str = "0.0.0.0"  # noqa: S104 - 容器/内网部署需要监听全部网卡，对外由网关收敛
+    mcp_port: int = Field(default=9000, ge=1, le=65_535)
+
+    # ---------- HTTP API ----------
+    api_port: int = Field(default=8000, ge=1, le=65_535)
+
+    # ---------- 校验 ----------
+    @field_validator("deepseek_api_key")
+    @classmethod
+    def _check_key_shape(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value().strip()) < 8:
+            raise ValueError("长度至少 8 位，看起来不是一个有效的 API Key")
+        return value
+
+    @field_validator("llm_base_url", "erp_base_url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        # 不引 AnyUrl：它会静默补尾斜杠、改写路径，反而让人对不上实际请求地址
+        candidate = value.strip()
+        if not candidate.startswith(("http://", "https://")):
+            raise ValueError("必须以 http:// 或 https:// 开头")
+        return candidate.rstrip("/")
+
+    @field_validator("llm_model", "mcp_host")
+    @classmethod
+    def _check_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("不能为空字符串")
+        return value.strip()
+
+    # ---------- 派生 ----------
+    @property
+    def is_prod(self) -> bool:
+        return self.app_env == "prod"
+
+    @property
+    def mcp_sse_url(self) -> str:
+        """MCP 客户端连接地址。
+
+        监听地址是 0.0.0.0 时不能拿去连（它是「所有网卡」的占位写法），
+        客户端要用回环地址。
+        """
+        host = _LOOPBACK if self.mcp_host == "0.0.0.0" else self.mcp_host  # noqa: S104
+        return f"http://{host}:{self.mcp_port}/sse"
+
+    def safe_dict(self) -> dict[str, object]:
+        """可安全写进日志/启动信息的配置快照。"""
+        return {
+            "app_env": self.app_env,
+            "log_level": self.log_level,
+            "llm_model": self.llm_model,
+            "llm_base_url": self.llm_base_url,
+            "deepseek_api_key": "***" if self.deepseek_api_key else "",
+            "erp_base_url": self.erp_base_url,
+            "erp_timeout_seconds": self.erp_timeout_seconds,
+            "erp_max_retries": self.erp_max_retries,
+            "mcp_sse_url": self.mcp_sse_url,
+            "api_port": self.api_port,
+        }
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    """把 pydantic 的报错整理成人能直接照做的一句话。
+
+    只取 loc 与 msg，**不取 input**：input 里可能是密钥明文。
+    """
+    problems = []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error["loc"]) or "<root>"
+        problems.append(f"{field.upper()} -> {error['msg']}")
+    return "配置校验未通过：" + "；".join(problems)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """取配置单例。校验失败抛 ConfigError，进程启动阶段就失败。"""
+    try:
+        # `_env_file` 是 pydantic-settings 文档明确支持的运行期参数，但它的类型标注里
+        # 没暴露出来，所以这里必须局部忽略。开启 warn_unused_ignores 后，等上游补上
+        # 类型会变成「无用忽略」报错，提醒我们删掉这行。
+        return Settings(_env_file=ENV_FILE if ENV_FILE.exists() else None)  # type: ignore[call-arg]
+    except ValidationError as exc:
+        raise ConfigError(_format_validation_error(exc)) from exc
+
+
+def reset_settings_cache() -> None:
+    """仅供测试使用：清缓存后重新读取环境变量。"""
+    get_settings.cache_clear()
