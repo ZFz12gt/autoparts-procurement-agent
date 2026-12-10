@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  areaPoints,
   axisLabels,
   barRects,
   formatValue,
   linePoints,
   maxValue,
   parseChart,
+  pieSlices,
+  rowRects,
   type ChartPoint,
 } from "./chart";
 
@@ -60,7 +63,9 @@ describe("parseChart", () => {
 
   it("未知图表类型返回 null", () => {
     expect(
-      parseChart(JSON.stringify({ kind: "chart", chartType: "pie", points: [{ label: "a", value: 1 }] })),
+      parseChart(
+        JSON.stringify({ kind: "chart", chartType: "radar", points: [{ label: "a", value: 1 }] }),
+      ),
     ).toBeNull();
   });
 
@@ -167,5 +172,59 @@ describe("formatValue", () => {
 
   it("小数保留两位", () => {
     expect(formatValue(12.345, null)).toBe("12.35");
+  });
+});
+
+describe("新增图表类型", () => {
+  const points = [
+    { label: "A", value: 3 },
+    { label: "B", value: 1 },
+  ];
+  const box = { width: 320, height: 180, padding: 24 };
+
+  it("识别新类型，不认识的返回 null", () => {
+    for (const chartType of ["bar", "hbar", "line", "area", "pie", "donut"]) {
+      const preview = JSON.stringify({ ok: true, data: { kind: "chart", chartType, points } });
+      expect(parseChart(preview)?.chartType).toBe(chartType);
+    }
+    expect(parseChart(JSON.stringify({ data: { kind: "chart", chartType: "radar", points } }))).toBe(
+      null,
+    );
+  });
+
+  it("条形图按占比给宽度，第一项在最上面", () => {
+    const rects = rowRects(points, box);
+
+    expect(rects[0]!.width).toBeCloseTo(320 - 48);
+    expect(rects[1]!.width).toBeCloseTo((320 - 48) / 3);
+    expect(rects[0]!.y).toBeLessThan(rects[1]!.y);
+  });
+
+  it("面积图把基线两端补回来", () => {
+    const polygon = areaPoints(points, box).split(" ");
+
+    expect(polygon[0]).toBe(`${box.padding},${box.height - box.padding}`);
+    expect(polygon.at(-1)).toBe(`${box.width - box.padding},${box.height - box.padding}`);
+  });
+
+  it("饼图的扇区占比合计 100%", () => {
+    const total = pieSlices(points, box).reduce((sum, slice) => sum + slice.percent, 0);
+
+    expect(total).toBeCloseTo(100);
+  });
+
+  it("环图只是把中心挖掉，路径不同但占比一样", () => {
+    const pie = pieSlices(points, box);
+    const donut = pieSlices(points, box, 0.55);
+
+    expect(donut[0]!.percent).toBeCloseTo(pie[0]!.percent);
+    expect(donut[0]!.path).not.toBe(pie[0]!.path);
+  });
+
+  it("单点饼图不画弧（弧起止点重合画不出来）", () => {
+    const [slice] = pieSlices([{ label: "A", value: 5 }], box);
+
+    expect(slice!.percent).toBe(100);
+    expect(slice!.path).toContain("a ");
   });
 });

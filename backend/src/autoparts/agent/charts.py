@@ -4,10 +4,12 @@
 在文字里看不出来，画出来才知道。而这些错误到前端就成了「空白图表」或「坐标轴乱掉」，
 用户只会觉得系统坏了。所以边界全部卡在后端，前端只画合法的数据。
 
-为什么只做柱状/折线：
-- 它们是采购场景里 95% 的诉求（按状态拆、按月走势）；
-- 饼图要求「合计有意义」，而采购数据里常常是不同口径的数字凑在一起，画饼会误导；
-- 少两个分支 = 前端少一半坐标计算，也少一半出错的地方。
+为什么只做这几种：
+- 柱状/条形/折线/面积覆盖采购场景里 95% 的诉求（按状态拆、按月走势、横向排名）；
+- 饼/环要求「合计有意义」，所以只允许**少而整**的数据（2..12 项）——
+  采购数据里常常是不同口径的数字凑在一起，画饼会误导；
+- 没有堆叠/多序列：那需要「一个标签下多组值」的数据结构，模型给出的口径经常对不齐
+  （少一列、顺序不同），画出来是错的但看着正常——比不画更糟。
 """
 
 from __future__ import annotations
@@ -20,10 +22,18 @@ from pydantic import BaseModel, Field
 from ..shared.envelope import ToolResult, serialize
 from ..shared.errors import ParamError
 
-__all__ = ["MAX_POINTS", "ChartSpec", "build_chart", "chart_tool"]
+__all__ = ["MAX_POINTS", "MAX_SLICES", "ChartSpec", "build_chart", "chart_tool"]
 
 #: 一屏最多画多少根柱子/多少个点。再多标签必然重叠，图就不如表。
 MAX_POINTS = 20
+
+#: 饼/环最多切几块：再多人眼已经分不出面积。
+MAX_SLICES = 12
+
+#: 需要「合计有意义」的类型。
+_SHARE_TYPES = frozenset({"pie", "donut"})
+
+ChartType = Literal["bar", "hbar", "line", "area", "pie", "donut"]
 
 
 class Point(BaseModel):
@@ -32,7 +42,12 @@ class Point(BaseModel):
 
 
 class ChartSpec(BaseModel):
-    chart_type: Literal["bar", "line"] = Field(description="bar 柱状 / line 折线")
+    chart_type: ChartType = Field(
+        description=(
+            "bar 柱状 / hbar 条形（横向，适合排名）/ line 折线 / "
+            "area 面积 / pie 饼 / donut 环"
+        )
+    )
     title: str = Field(description="图标题，一句话说清这张图画的是什么")
     points: list[Point] = Field(description=f"数据点，1..{MAX_POINTS} 个，按要展示的顺序")
     unit: str | None = Field(default=None, description="单位，如「元」「件」，可留空")
@@ -46,6 +61,11 @@ def build_chart(spec: ChartSpec) -> dict[str, Any]:
 
     if not spec.points:
         raise ParamError("图表没有数据点", hint="至少给一个数据点再画图")
+    if spec.chart_type in _SHARE_TYPES and not 2 <= len(spec.points) <= MAX_SLICES:
+        raise ParamError(
+            f"饼/环图需要 2..{MAX_SLICES} 项数据（现在 {len(spec.points)} 项）",
+            hint="项数多了改用 bar（柱状），比例不直观但能看清每一项",
+        )
     if len(spec.points) > MAX_POINTS:
         raise ParamError(
             f"数据点太多（{len(spec.points)} 个）",
@@ -80,12 +100,14 @@ def chart_tool() -> BaseTool:
 
     @tool("render_chart", args_schema=ChartSpec)
     def render_chart(
-        chart_type: Literal["bar", "line"],
+        chart_type: ChartType,
         title: str,
         points: list[Point],
         unit: str | None = None,
     ) -> str:
-        """把一组数字画成柱状图或折线图（用户要「看趋势 / 看分布」时用）。
+        """把一组数字画成柱状/条形/折线/面积/饼/环图。
+
+        用户要「看趋势 / 看分布 / 看占比」时用。
 
         数据必须来自工具返回，不要估算；点数控制在 20 个以内，多了先汇总。
         只需要给标签和数值，坐标轴、比例由前端算。
