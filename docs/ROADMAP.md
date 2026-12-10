@@ -15,9 +15,12 @@
 
 - [x] **C01** `chore: 初始化仓库与工程骨架` — 分层目录、ruff/mypy/pytest、分层契约、pre-commit、Makefile
 - [x] **C02** `chore(ci): 加入 GitHub Actions 流水线` — 5 job：lint / type / import-lint / test / build
-- [ ] **C03** `feat(settings): 集中式配置与启动校验`
-- [ ] **C04** `feat(shared): 异常分层与错误码`
+- [x] **C03** `feat(shared): 异常分层与错误码`
+- [ ] **C04** `feat(settings): 集中式配置与启动校验`
 - [ ] **C05** `feat(shared): 结构化日志与请求上下文`
+
+> 与原设计文档相比，C03 与 C04 顺序互换：配置校验需要抛出 `ConfigError`，
+> 先建立异常体系再写配置，避免先造一个临时异常类再改一遍。
 
 ## Phase 1 · 领域与基础设施
 
