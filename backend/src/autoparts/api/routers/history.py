@@ -34,6 +34,8 @@ class MessageOut(BaseModel):
 class SessionSummaryOut(BaseModel):
     id: str
     title: str
+    user_id: str
+    username: str
     turn_count: int
     created_at: datetime
     updated_at: datetime
@@ -49,9 +51,14 @@ class SessionListOut(BaseModel):
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def create_session(context: AppContextDep, response: Response) -> SessionOut:
+async def create_session(
+    context: AppContextDep,
+    response: Response,
+    user_id: str = Query(default="", description="会话归属；留空表示不区分用户"),
+    username: str = Query(default="", description="展示用的用户名"),
+) -> SessionOut:
     """新建一个空会话。前端「新对话」按钮用它拿到 sessionId。"""
-    session = await context.store.acreate()
+    session = await context.store.acreate(user_id=user_id, username=username)
     response.headers["Location"] = f"/api/sessions/{session.id}"
     return _session_out(session)
 
@@ -60,13 +67,16 @@ async def create_session(context: AppContextDep, response: Response) -> SessionO
 async def list_sessions(
     context: AppContextDep,
     limit: int = Query(default=50, ge=1, le=200, description="最多返回多少条"),
+    user_id: str | None = Query(default=None, description="只列这个用户的会话"),
 ) -> SessionListOut:
-    summaries = await context.store.alist(limit=limit)
+    summaries = await context.store.alist(limit=limit, user_id=user_id)
     return SessionListOut(
         records=[
             SessionSummaryOut(
                 id=item.id,
                 title=item.title,
+                user_id=item.user_id,
+                username=item.username,
                 turn_count=item.turn_count,
                 created_at=item.created_at,
                 updated_at=item.updated_at,
@@ -100,6 +110,8 @@ def _session_out(session: Session) -> SessionOut:
     return SessionOut(
         id=session.id,
         title=session.title,
+        user_id=session.user_id,
+        username=session.username,
         turn_count=session.turn_count,
         created_at=session.created_at,
         updated_at=session.updated_at,

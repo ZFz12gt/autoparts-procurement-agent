@@ -46,6 +46,8 @@ def _to_doc(session: Session) -> dict[str, Any]:
     return {
         "_id": session.id,
         "title": session.title,
+        "user_id": session.user_id,
+        "username": session.username,
         "messages": [
             {"role": _role(message), "content": _text(message)} for message in session.messages
         ],
@@ -58,6 +60,8 @@ def _from_doc(doc: dict[str, Any]) -> Session:
     return Session(
         id=str(doc["_id"]),
         title=str(doc.get("title", "")),
+        user_id=str(doc.get("user_id", "")),
+        username=str(doc.get("username", "")),
         messages=[_message(item) for item in doc.get("messages", [])],
         created_at=doc.get("created_at") or now(),
         updated_at=doc.get("updated_at") or now(),
@@ -89,14 +93,16 @@ class MongoConversationStore:
         self._clock: Callable[[], datetime] = now
 
     # ---------- 异步门面：把阻塞的数据库调用挪到线程 ----------
-    async def acreate(self) -> Session:
-        return await asyncio.to_thread(self._create)
+    async def acreate(self, *, user_id: str = "", username: str = "") -> Session:
+        return await asyncio.to_thread(self._create, user_id, username)
 
     async def aget(self, session_id: str) -> Session | None:
         return await asyncio.to_thread(self._get, session_id)
 
-    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]:
-        return await asyncio.to_thread(self._list, limit)
+    async def alist(
+        self, *, limit: int = 50, user_id: str | None = None
+    ) -> tuple[SessionSummary, ...]:
+        return await asyncio.to_thread(self._list, limit, user_id)
 
     async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
         return await asyncio.to_thread(self._append, session_id, messages)
@@ -105,9 +111,15 @@ class MongoConversationStore:
         return await asyncio.to_thread(self._delete, session_id)
 
     # ---------- 同步实现 ----------
-    def _create(self) -> Session:
+    def _create(self, user_id: str = "", username: str = "") -> Session:
         stamp = self._clock()
-        session = Session(id=new_session_id(), created_at=stamp, updated_at=stamp)
+        session = Session(
+            id=new_session_id(),
+            created_at=stamp,
+            updated_at=stamp,
+            user_id=user_id,
+            username=username,
+        )
         self._collection.insert_one({**_to_doc(session), "messages": []})
         return session
 
@@ -115,16 +127,17 @@ class MongoConversationStore:
         doc = self._collection.find_one({"_id": session_id})
         return None if doc is None else _from_doc(doc)
 
-    def _list(self, limit: int) -> tuple[SessionSummary, ...]:
+    def _list(self, limit: int, user_id: str | None = None) -> tuple[SessionSummary, ...]:
         if limit < 1:
             raise BusinessError(f"limit 必须 >= 1，收到 {limit}")
+        query: dict[str, Any] = {} if user_id is None else {"user_id": user_id}
         projection = {
             "messages": 1,
             "title": 1,
             "created_at": 1,
             "updated_at": 1,
         }
-        cursor = self._collection.find({}, projection)
+        cursor = self._collection.find(query, projection)
         items = [_from_doc(doc) for doc in cursor.sort("updated_at", DESCENDING).limit(limit)]
         return tuple(
             SessionSummary(
@@ -133,6 +146,8 @@ class MongoConversationStore:
                 turn_count=session.turn_count,
                 created_at=session.created_at,
                 updated_at=session.updated_at,
+                user_id=session.user_id,
+                username=session.username,
             )
             for session in items
         )
@@ -152,7 +167,9 @@ class MongoConversationStore:
             {"_id": session_id},
             {
                 "$set": {
-                    "messages": [
+                    "user_id": session.user_id,
+        "username": session.username,
+        "messages": [
                         {"role": _role(message), "content": _text(message)}
                         for message in session.messages
                     ],

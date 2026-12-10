@@ -53,10 +53,16 @@ class InMemoryConversationStore:
         self._sessions: OrderedDict[str, Session] = OrderedDict()
         self._lock = threading.Lock()
 
-    def create(self) -> Session:
+    def create(self, *, user_id: str = "", username: str = "") -> Session:
         with self._lock:
-            now = self._clock()
-            session = Session(id=new_session_id(), created_at=now, updated_at=now)
+            stamp = self._clock()
+            session = Session(
+                id=new_session_id(),
+                created_at=stamp,
+                updated_at=stamp,
+                user_id=user_id,
+                username=username,
+            )
             self._sessions[session.id] = session
             self._evict()
             return session
@@ -65,11 +71,13 @@ class InMemoryConversationStore:
         with self._lock:
             return self._sessions.get(session_id)
 
-    def list(self, *, limit: int = 50) -> tuple[SessionSummary, ...]:
+    def list(self, *, limit: int = 50, user_id: str | None = None) -> tuple[SessionSummary, ...]:
         if limit < 1:
             raise BusinessError(f"limit 必须 >= 1，收到 {limit}")
         with self._lock:
             items = sorted(self._sessions.values(), key=lambda item: item.updated_at, reverse=True)
+            if user_id is not None:
+                items = [item for item in items if item.user_id == user_id]
             return tuple(
                 SessionSummary(
                     id=session.id,
@@ -77,6 +85,8 @@ class InMemoryConversationStore:
                     turn_count=session.turn_count,
                     created_at=session.created_at,
                     updated_at=session.updated_at,
+                    user_id=session.user_id,
+                    username=session.username,
                 )
                 for session in items[:limit]
             )
@@ -101,14 +111,16 @@ class InMemoryConversationStore:
             return self._sessions.pop(session_id, None) is not None
 
     # ---------- 异步门面：让内存实现也满足 AsyncConversationStore ----------
-    async def acreate(self) -> Session:
-        return self.create()
+    async def acreate(self, *, user_id: str = "", username: str = "") -> Session:
+        return self.create(user_id=user_id, username=username)
 
     async def aget(self, session_id: str) -> Session | None:
         return self.get(session_id)
 
-    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]:
-        return self.list(limit=limit)
+    async def alist(
+        self, *, limit: int = 50, user_id: str | None = None
+    ) -> tuple[SessionSummary, ...]:
+        return self.list(limit=limit, user_id=user_id)
 
     async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
         return self.append(session_id, messages)

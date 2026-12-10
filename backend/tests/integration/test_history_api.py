@@ -146,3 +146,37 @@ async def test_openapi_lists_all_history_endpoints(mcp_server: FastMCP) -> None:
     paths = schema["paths"]
     assert set(paths["/api/sessions"]) == {"post", "get"}
     assert set(paths["/api/sessions/{session_id}"]) == {"get", "delete"}
+
+
+async def test_sessions_are_scoped_by_user(mcp_server: FastMCP) -> None:
+    """同一个进程里有两个用户时，各自只看到自己的会话。
+
+    单机演示不传 user_id，行为跟以前一样（都归到空用户）——所以这是可选归属，不是鉴权。
+    """
+    async with api(mcp_server) as client:
+        first = await client.post("/api/sessions", params={"user_id": "u1", "username": "张三"})
+        await client.post("/api/sessions", params={"user_id": "u2", "username": "李四"})
+        only_first = (await client.get("/api/sessions", params={"user_id": "u1"})).json()
+        everyone = (await client.get("/api/sessions")).json()
+
+    assert first.json()["user_id"] == "u1"
+    assert [item["username"] for item in only_first["records"]] == ["张三"]
+    assert len(everyone["records"]) == 2
+
+
+async def test_chat_inherits_user_from_the_request(mcp_server: FastMCP) -> None:
+    """聊天里新建的会话要带上归属，否则历史列表分不出是谁的。"""
+    async with api(mcp_server) as client:
+        async with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "查一下库存", "user_id": "u9", "username": "王五"},
+        ) as response:
+            session_id = ""
+            async for line in response.aiter_lines():
+                if line.startswith("data: ") and '"sessionId"' in line:
+                    session_id = line.split('"sessionId":"')[1].split('"')[0]
+                    break
+        session = (await client.get(f"/api/sessions/{session_id}")).json()
+    assert session["user_id"] == "u9"
+    assert session["username"] == "王五"

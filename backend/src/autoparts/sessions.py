@@ -46,6 +46,9 @@ class Session:
     created_at: datetime = field(default_factory=now)
     updated_at: datetime = field(default_factory=now)
     title: str = ""
+    #: 会话归属。空串表示「不区分用户」——单机演示时前端不传，行为跟以前一样。
+    user_id: str = ""
+    username: str = ""
 
     @property
     def turn_count(self) -> int:
@@ -62,16 +65,20 @@ class SessionSummary:
     turn_count: int
     created_at: datetime
     updated_at: datetime
+    user_id: str = ""
+    username: str = ""
 
 
 class ConversationStore(Protocol):
     """同步接口：内存实现是纯计算，做成 async 只会让每个调用点多一层 await。"""
 
-    def create(self) -> Session: ...
+    def create(self, *, user_id: str = "", username: str = "") -> Session: ...
 
     def get(self, session_id: str) -> Session | None: ...
 
-    def list(self, *, limit: int = 50) -> tuple[SessionSummary, ...]: ...
+    def list(
+        self, *, limit: int = 50, user_id: str | None = None
+    ) -> tuple[SessionSummary, ...]: ...
 
     def append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
 
@@ -86,11 +93,13 @@ class AsyncConversationStore(Protocol):
     同步逻辑——调用方不必关心背后是哪种存储。
     """
 
-    async def acreate(self) -> Session: ...
+    async def acreate(self, *, user_id: str = "", username: str = "") -> Session: ...
 
     async def aget(self, session_id: str) -> Session | None: ...
 
-    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]: ...
+    async def alist(
+        self, *, limit: int = 50, user_id: str | None = None
+    ) -> tuple[SessionSummary, ...]: ...
 
     async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
 

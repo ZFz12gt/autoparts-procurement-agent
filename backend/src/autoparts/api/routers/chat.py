@@ -66,6 +66,8 @@ STREAM_HEADERS = {
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000, description="用户这次说的话")
     session_id: str | None = Field(default=None, description="续聊时带上；新会话留空")
+    user_id: str = Field(default="", max_length=64, description="会话归属；留空表示不区分用户")
+    username: str = Field(default="", max_length=64, description="展示用的用户名")
 
 
 class ApprovalVote(BaseModel):
@@ -83,7 +85,9 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
             f"会话 {payload.session_id} 不存在",
             hint="会话可能已过期；不带 sessionId 重新开一个",
         )
-    current = session or await context.store.acreate()
+    current = session or await context.store.acreate(
+        user_id=payload.user_id, username=payload.username
+    )
     if await _pending_of(context, current.id) is not None:
         raise BusinessError(
             "上一轮操作还在等待审批",
