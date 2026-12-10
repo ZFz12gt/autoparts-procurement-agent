@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from ...shared.envelope import ToolResult, serialize
 from ...shared.errors import ParamError
+from ..charts import chart_tool
 
 __all__ = ["FieldSpec", "build_form", "form_tool", "interaction_tools", "parse_fields"]
 
@@ -104,10 +105,10 @@ def build_form(reason: str, fields: Sequence[FieldSpec]) -> dict[str, Any]:
 def interaction_tools() -> list[BaseTool]:
     """本进程自带的交互工具（不走 MCP）。
 
-    它们不碰 ERP，只负责和用户来回：表单、澄清、确认。放在 agent 侧而不是 MCP 侧，
+    它们不碰 ERP，只负责和用户来回：表单、图表。放在 agent 侧而不是 MCP 侧，
     是因为它们描述的是**界面**要什么，而 MCP 工具描述的是**数据**有什么。
     """
-    return [form_tool()]
+    return [form_tool(), chart_tool()]
 
 
 class FieldInput(BaseModel):

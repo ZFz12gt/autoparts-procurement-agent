@@ -130,7 +130,7 @@ def test_interaction_tools_do_not_need_the_erp() -> None:
     """MCP 挂了也要能问用户要字段——所以这些工具是本进程自带的。"""
     tools = interaction_tools()
 
-    assert [tool.name for tool in tools] == ["ask_missing_fields"]
+    assert [tool.name for tool in tools] == ["ask_missing_fields", "render_chart"]
 
 
 def test_tool_is_not_on_the_approval_list() -> None:

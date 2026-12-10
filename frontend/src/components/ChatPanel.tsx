@@ -10,9 +10,11 @@
 
 import { useState } from "react";
 
+import Chart from "@/components/Chart";
 import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
 import PhaseBar from "@/components/PhaseBar";
 import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
+import { parseChart } from "@/lib/chart";
 import { parseForm } from "@/lib/form";
 import type { SessionMessage } from "@/lib/history";
 import {
@@ -78,7 +80,10 @@ export default function ChatPanel({
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
         {state.items.map((item) => {
-          const form = item.kind === "tool" && item.status === "ok" ? parseForm(item.preview) : null;
+          const preview = item.kind === "tool" && item.status === "ok" ? item.preview : "";
+          const form = preview ? parseForm(preview) : null;
+          const chart = preview && !form ? parseChart(preview) : null;
+          if (chart) return <Chart key={item.id} spec={chart} />;
           if (form) {
             return (
               <MissingForm

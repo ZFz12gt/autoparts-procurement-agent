@@ -81,7 +81,7 @@
 - [x] **C42** `feat(agent): 子 Agent 委派`
 - [x] **C43** `feat(agent): 记忆层`
 - [x] **C44** `feat(agent): Skills 渐进披露`
-- [ ] **C45** `feat(agent): 图表与文档生成`
+- [x] **C45** `feat(agent): 图表与文档生成`
 - [ ] **C46** `feat(agent): Docker 沙箱`
 
 ## Phase 8 · 交付
