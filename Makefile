@@ -21,7 +21,7 @@ help:
 	@echo "clean        清理缓存"
 	@echo "web-install  安装前端依赖"
 	@echo "web-dev      启动前端开发服务器（需先起后端）"
-	@echo "web-check    前端类型检查与构建"
+	@echo "web-check    前端类型检查、单测与构建"
 
 install:
 	cd $(BACKEND) && uv sync --group dev
@@ -60,4 +60,4 @@ web-dev:
 	cd $(FRONTEND) && npm run dev
 
 web-check:
-	cd $(FRONTEND) && npm run typecheck && npm run build
+	cd $(FRONTEND) && npm run check && npm run build

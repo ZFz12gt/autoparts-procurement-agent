@@ -70,7 +70,7 @@
 ## Phase 6 · 前端
 
 - [x] **C36** `feat(web): Next 骨架与最小对话页`
-- [ ] **C37** `feat(web): SSE 解析器`
+- [x] **C37** `feat(web): SSE 解析器`
 - [ ] **C38** `feat(web): 流式消息与工具卡片`
 - [ ] **C39** `feat(web): 阶段进度条`
 - [ ] **C40** `feat(web): 审批卡与补全表单`
