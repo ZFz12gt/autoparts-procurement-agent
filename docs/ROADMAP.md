@@ -47,7 +47,7 @@
 - [x] **C20** `feat(agent): LLM 工厂与参数策略`
 - [x] **C21** `feat(agent): MCP 客户端接入`
 - [x] **C22** `feat(agent): 最小 Agent 装配`
-- [ ] **C23** `feat(agent): 提示词外置为模板文件`
+- [x] **C23** `feat(agent): 提示词外置为模板文件`
 - [ ] **C24** `feat(api): FastAPI 应用工厂与会话管理`
 - [ ] **C25** `feat(api): SSE 事件编码与流式对话`
 - [ ] **C26** `feat(api): 会话历史 CRUD`

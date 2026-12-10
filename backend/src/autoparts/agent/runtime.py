@@ -1,4 +1,4 @@
-"""最小 Agent 装配：模型 + 23 个工具 + 系统提示词，没有任何中间件。
+"""最小 Agent 装配：模型 + 23 个工具 + 系统提示词（prompts/main.md），没有任何中间件。
 
 这一版故意保持最小：先确认「模型会不会真的去调工具、调用结果能不能回到它手里」，
 再往上叠四阶段状态机、评审、审批。反过来做的话，出问题时你分不清是 Harness 错了
@@ -24,23 +24,9 @@ from langgraph.graph.state import CompiledStateGraph
 
 from ..shared.errors import BusinessError
 from .llm import get_tool_model
+from .prompts import load_prompt
 
-__all__ = ["SYSTEM_PROMPT", "AgentRuntime", "ask", "build_agent"]
-
-SYSTEM_PROMPT = """\
-你是汽车零部件采购助手。你能查询零部件、供应商、库存和采购订单，并在需要时创建或
-修改它们（写操作需要人工审批）。
-
-工作方式：
-1. 先查再答。数字必须来自工具返回，不要凭经验估算库存、价格、交期。
-2. 工具返回 {"ok": false} 时先读 hint：hint 是给你的下一步提示，按它换参数或换工具。
-   error_type 为 param 表示参数你写错了，business 表示业务拒绝（先查真实数据），
-   system 表示依赖故障（最多重试一次）。
-3. 列表结果被截断（meta.truncated 为 true）时继续翻页，不要假设已经拿到全部数据。
-4. 涉及金额时保留两位小数，并说明它来自哪张单/哪个件。
-5. 信息不足就问，不要编造零部件 ID、订单号或供应商。
-
-回答用中文，先给结论，再给依据（数字 + 来源）。"""
+__all__ = ["AgentRuntime", "ask", "build_agent"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,14 +41,14 @@ def build_agent(
     tools: Sequence[BaseTool],
     *,
     model: BaseChatModel | None = None,
-    prompt: str = SYSTEM_PROMPT,
+    prompt: str | None = None,
 ) -> AgentRuntime:
-    """装配 Agent。模型可注入（测试用假模型，生产用 get_tool_model）。"""
+    """装配 Agent。模型与提示词都可注入（测试用），默认取配置与 prompts/main.md。"""
     resolved = model or get_tool_model()
     graph = create_agent(
         resolved,
         list(tools),
-        system_prompt=prompt,
+        system_prompt=prompt if prompt is not None else load_prompt(),
         name="autoparts-agent",
     )
     return AgentRuntime(graph=graph, tools=tuple(tools))

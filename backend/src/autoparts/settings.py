@@ -20,8 +20,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .shared.errors import ConfigError
 
-#: backend/.env（与 cwd 无关，避免在子目录里跑就漏读配置）
-ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+#: backend/（与 cwd 无关：在子目录里跑也不会漏读配置或提示词）
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+
+ENV_FILE = BACKEND_ROOT / ".env"
 
 _LOOPBACK = "127.0.0.1"
 
@@ -38,6 +40,10 @@ class Settings(BaseSettings):
     # ---------- 应用 ----------
     app_env: Literal["dev", "prod"] = "dev"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # ---------- 提示词 ----------
+    # 默认 backend/prompts。提示词是运维资产：改 md 重启进程即生效，不需要重新部署代码。
+    prompts_dir: Path = BACKEND_ROOT / "prompts"
 
     # ---------- LLM ----------
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
@@ -120,6 +126,7 @@ class Settings(BaseSettings):
             "erp_base_url": self.erp_base_url,
             "erp_timeout_seconds": self.erp_timeout_seconds,
             "erp_max_retries": self.erp_max_retries,
+            "prompts_dir": str(self.prompts_dir),
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
         }

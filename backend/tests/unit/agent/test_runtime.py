@@ -12,7 +12,8 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
-from autoparts.agent.runtime import SYSTEM_PROMPT, ask, build_agent
+from autoparts.agent.prompts import load_prompt
+from autoparts.agent.runtime import ask, build_agent
 from autoparts.shared.errors import BusinessError
 
 # tests/ 不是包，pytest 会把 tests/ 目录塞进 sys.path，所以这里直接 import
@@ -140,8 +141,13 @@ async def test_content_blocks_are_flattened() -> None:
     assert await ask(build_agent([], model=model), "查") == "结论：3 条"
 
 
-def test_default_prompt_mentions_the_envelope_contract() -> None:
-    """提示词必须解释 ok/error_type/hint：那是模型唯一能看到的失败信息。"""
-    assert "hint" in SYSTEM_PROMPT
-    assert "error_type" in SYSTEM_PROMPT
-    assert "meta.truncated" in SYSTEM_PROMPT
+def test_default_prompt_comes_from_the_repository_file() -> None:
+    """提示词来自 prompts/main.md，且必须解释 ok/error_type/hint。
+
+    这三个词是模型唯一能看到的失败信息；提示词里不提，它就会把 ok=false 当空结果用。
+    """
+    prompt = load_prompt()
+
+    assert "hint" in prompt
+    assert "error_type" in prompt
+    assert "meta.truncated" in prompt
