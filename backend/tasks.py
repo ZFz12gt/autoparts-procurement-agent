@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent
@@ -80,6 +81,21 @@ def task_cov() -> None:
     print(f"\n覆盖率报告：{BACKEND / 'htmlcov' / 'index.html'}")
 
 
+def task_build() -> None:
+    """打包并校验 wheel 内容：只应包含 autoparts 包，不得混入 tests。"""
+    run("uv", "build")
+    wheels = sorted((BACKEND / "dist").glob("*.whl"))
+    if len(wheels) != 1:
+        raise SystemExit(f"预期 1 个 wheel，实际 {len(wheels)}")
+    with zipfile.ZipFile(wheels[0]) as archive:
+        tops = {name.split("/")[0] for name in archive.namelist()}
+    if "autoparts" not in tops:
+        raise SystemExit(f"wheel 缺少 autoparts 包：{sorted(tops)}")
+    if "tests" in tops:
+        raise SystemExit("wheel 不应打包 tests")
+    print(f"wheel 校验通过：{wheels[0].name}，顶层目录 {sorted(tops)}")
+
+
 def task_clean() -> None:
     for relative in (".pytest_cache", ".mypy_cache", ".ruff_cache", "htmlcov", ".coverage"):
         path = BACKEND / relative
@@ -100,6 +116,7 @@ TASKS = {
     "import-lint": task_import_lint,
     "test": task_test,
     "cov": task_cov,
+    "build": task_build,
     "clean": task_clean,
 }
 

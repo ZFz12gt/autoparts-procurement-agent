@@ -14,7 +14,7 @@
 ## Phase 0 · 工程地基
 
 - [x] **C01** `chore: 初始化仓库与工程骨架` — 分层目录、ruff/mypy/pytest、分层契约、pre-commit、Makefile
-- [ ] **C02** `chore(ci): 加入 GitHub Actions 流水线` — 5 job：lint / type / import-lint / test / build
+- [x] **C02** `chore(ci): 加入 GitHub Actions 流水线` — 5 job：lint / type / import-lint / test / build
 - [ ] **C03** `feat(settings): 集中式配置与启动校验`
 - [ ] **C04** `feat(shared): 异常分层与错误码`
 - [ ] **C05** `feat(shared): 结构化日志与请求上下文`
