@@ -14,8 +14,10 @@ import Chart from "@/components/Chart";
 import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
 import PhaseBar from "@/components/PhaseBar";
 import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
+import { parseArtifact } from "@/lib/artifact";
 import { parseChart } from "@/lib/chart";
 import { parseForm } from "@/lib/form";
+import ArtifactCard from "./ArtifactCard";
 import type { SessionMessage } from "@/lib/history";
 import {
   addUser,
@@ -83,6 +85,16 @@ export default function ChatPanel({
           const preview = item.kind === "tool" && item.status === "ok" ? item.preview : "";
           const form = preview ? parseForm(preview) : null;
           const chart = preview && !form ? parseChart(preview) : null;
+          const artifact = preview && !form && !chart ? parseArtifact(preview) : null;
+          if (artifact) {
+            return (
+              <ArtifactCard
+                key={item.id}
+                artifact={artifact}
+                title={artifact.title ?? undefined}
+              />
+            );
+          }
           if (chart) return <Chart key={item.id} spec={chart} />;
           if (form) {
             return (

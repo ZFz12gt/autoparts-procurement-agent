@@ -648,3 +648,54 @@ body {
   height: auto;
   display: block;
 }
+
+/* 产物卡片：整卡是链接，用户点哪儿都能下载 */
+.card.artifact {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  border-color: #2b4d3a;
+  background: #0f1a14;
+  color: inherit;
+  text-decoration: none;
+}
+
+.card.artifact:hover {
+  border-color: #3f7a58;
+}
+
+.artifact-badge {
+  flex: none;
+  min-width: 44px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #14301f;
+  color: #7fd39a;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.artifact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.artifact-meta {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-action {
+  margin-left: auto;
+  flex: none;
+  color: #7fd39a;
+  font-size: 13px;
+  font-weight: 600;
+}

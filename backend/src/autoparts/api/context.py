@@ -16,6 +16,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from langchain_core.tools import BaseTool
 
+from ..agent.artifacts import ArtifactStore
 from ..agent.harness.config import HarnessConfig
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.memory import MemoryStore
@@ -37,6 +38,7 @@ class AppContext:
     agent: AgentRuntime
     harness: HarnessConfig
     memory: MemoryStore
+    artifacts: ArtifactStore
     skills: tuple[Skill, ...] = ()
     reviewer: ReviewGate | None = None
 

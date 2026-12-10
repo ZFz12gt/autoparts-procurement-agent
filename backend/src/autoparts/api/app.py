@@ -22,6 +22,8 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from .. import __version__
+from ..agent.artifacts import InMemoryArtifactStore
+from ..agent.documents import document_tool, table_tool
 from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
@@ -39,6 +41,7 @@ from ..shared.errors import ConfigError
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
 from .errors import install_error_handlers
+from .routers import artifacts as artifacts_router
 from .routers import chat, health, history
 from .session import ConversationStore, InMemoryConversationStore
 
@@ -106,6 +109,8 @@ def create_app(
             harness = load_harness_config(settings=resolved)
             # 长期记忆：跨会话的稳定偏好（进程内实现，重启即忘）
             memory = InMemoryMemoryStore()
+            # 产物（生成的文件）：跟着进程走，重启即失效，同会话存储一个道理
+            artifacts = InMemoryArtifactStore()
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
@@ -114,7 +119,13 @@ def create_app(
             resolved_model = model or get_tool_model()
             # 没有工具就没有数据源：这时开分析子 Agent 只会让它凭印象编数字，
             # 所以降级模式下只保留交互工具（问用户要字段）。
-            extras = [*interaction_tools(), *memory_tools(memory)]
+            extras = [
+                *interaction_tools(),
+                *memory_tools(memory),
+                # 文档与表格：产出可下载的文件，模板与转义都在后端，模型只给内容
+                document_tool(artifacts),
+                table_tool(artifacts),
+            ]
             if skills:
                 extras.append(build_skill_tool(skills))
             if resolved.sandbox_enabled:
@@ -147,6 +158,7 @@ def create_app(
                 agent=agent,
                 harness=harness,
                 memory=memory,
+                artifacts=artifacts,
                 skills=skills,
                 reviewer=_make_reviewer(harness, resolved),
             )
@@ -171,4 +183,5 @@ def create_app(
     app.include_router(health.router)
     app.include_router(chat.router)
     app.include_router(history.router)
+    app.include_router(artifacts_router.router)
     return app

@@ -103,6 +103,13 @@ async def test_form_tool_is_available_even_without_mcp() -> None:
         names = [tool.name for tool in context.agent.tools]
 
     assert "ask_missing_fields" in names
-    # 只有本进程自带的工具（问字段、记偏好），没有任何 MCP 工具，
+    # 只有本进程自带的工具（问字段、图表、文档、记偏好、读技能），没有任何 MCP 工具，
     # 也没有分析子 Agent——没有数据源时开委派只会让它编数字
-    assert set(names) == {"ask_missing_fields", "render_chart", "remember", "load_skill"}
+    assert set(names) == {
+        "ask_missing_fields",
+        "render_chart",
+        "generate_document",
+        "generate_table_report",
+        "remember",
+        "load_skill",
+    }
