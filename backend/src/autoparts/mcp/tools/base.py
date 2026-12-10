@@ -14,11 +14,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from ...domain.errors import DomainError
-from ...domain.validation import require_id, require_text
+from ...domain.validation import require_id, require_int, require_text
 from ...shared.errors import ParamError
 from ...shared.pagination import PageQuery
 
-__all__ = ["as_param", "page_of", "param_id", "param_text"]
+__all__ = ["as_param", "page_of", "param_id", "param_int", "param_text"]
 
 _HINT = "参数不合法，修正后重试即可；不确定合法范围时先用对应的查询工具确认。"
 
@@ -33,6 +33,19 @@ def as_param(label: str) -> Iterator[None]:
         yield
     except DomainError as exc:
         raise ParamError(f"{label}：{exc}", hint=_HINT) from exc
+
+
+def param_int(
+    field: str,
+    value: object,
+    *,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    try:
+        return require_int(field, value, minimum=minimum, maximum=maximum)
+    except DomainError as exc:
+        raise ParamError(str(exc), hint=_HINT) from exc
 
 
 def param_id(field: str, value: object) -> int:

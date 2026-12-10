@@ -16,11 +16,19 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
+from ...domain.inventory import Inventory
 from ...domain.part import Part
 from ...domain.supplier import Supplier
 from ...shared.pagination import Page
 
-__all__ = ["money_out", "page_view", "part_view", "supplier_view"]
+__all__ = [
+    "inventory_view",
+    "money_out",
+    "page_view",
+    "part_view",
+    "stock_summary",
+    "supplier_view",
+]
 
 
 def money_out(value: Decimal) -> str:
@@ -67,6 +75,54 @@ def supplier_view(supplier: Supplier) -> dict[str, Any]:
         "isHighRisk": supplier.is_high_risk,
         "isSlow": supplier.is_slow,
         "needsConfirmation": supplier.needs_confirmation,
+    }
+
+
+def inventory_view(inventory: Inventory) -> dict[str, Any]:
+    """单个库位/批次的库存快照。
+
+    ``belowSafe``/``shortage`` 是算好的：让模型自己比 quantity < safeStock，
+    它会在长对话里把两个数字搞混，然后报一个「库存充足」的错误结论。
+    """
+    return {
+        "id": inventory.id,
+        "partId": inventory.part_id,
+        "partName": inventory.part_name,
+        "quantity": inventory.quantity,
+        "safeStock": inventory.safe_stock,
+        "warehouseLocation": inventory.warehouse_location,
+        "batchNo": inventory.batch_no,
+        "belowSafe": inventory.is_below_safe,
+        "shortage": inventory.shortage,
+    }
+
+
+def stock_summary(part_id: int, rows: list[Inventory]) -> dict[str, Any]:
+    """同一零部件的多批次汇总。
+
+    安全库存取任一行的值：同一零部件的安全库存由物料档案决定，各批次应当一致。
+    取平均会在某批次档案填错时造出一个「看起来够用」的假结论。
+    """
+    first = rows[0]
+    total = sum(row.quantity for row in rows)
+    safe = first.safe_stock
+    return {
+        "partId": part_id,
+        "partName": first.part_name,
+        "totalQuantity": total,
+        "safeStock": safe,
+        "belowSafe": total < safe,
+        "shortage": max(0, safe - total),
+        "batchCount": len(rows),
+        "batches": [
+            {
+                "inventoryId": row.id,
+                "quantity": row.quantity,
+                "warehouseLocation": row.warehouse_location,
+                "batchNo": row.batch_no,
+            }
+            for row in rows
+        ],
     }
 
 

@@ -1,0 +1,140 @@
+"""库存工具（6 个）。
+
+库存是这条链路上最容易造成「账面没错、仓库没货」的地方，所以三件事分开做：
+
+- 看单个库位/批次：``inventory_query``
+- 看某个零部件整体还有多少（跨批次汇总）：``inventory_check``
+- 看哪些件已经低于安全库存：``inventory_warning``
+
+出入库是写操作，数量校验发生在领域层（``with_inbound`` / ``with_outbound``），
+这里只负责把「出库超过现有库存」这类 ERP 拒绝原样翻译成模型能读懂的话。
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Annotated
+
+from fastmcp import FastMCP
+from pydantic import Field
+
+from ...domain.inventory import Inventory
+from ...shared.envelope import ToolResult, envelope
+from ...shared.errors import ParamError
+from ..deps import Dependencies
+from .base import page_of, param_id, param_int
+from .views import inventory_view, page_view, stock_summary
+
+__all__ = ["register_inventory_tools"]
+
+
+def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, object]]:
+    """按零部件聚合批次，顺序保持 ERP 返回顺序（便于人工对照盘点表）。"""
+    grouped: dict[int, list[Inventory]] = defaultdict(list)
+    for row in rows:
+        grouped[row.part_id].append(row)
+    return [stock_summary(part_id, batches) for part_id, batches in grouped.items()]
+
+
+def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
+    @server.tool()
+    @envelope
+    async def inventory_query(
+        id: Annotated[int, Field(description="库存记录 ID（不是零部件 ID）")],
+    ) -> ToolResult:
+        """按库存记录 ID 查一个库位/批次的库存快照。
+
+        注意 id 是库存记录 ID，来自 inventory_page / inventory_warning 的结果。
+        想知道「某个零部件总共还有多少」，用 inventory_check 并传零部件 ID。
+        """
+        inventory_id = param_id("id", id)
+        record = await deps.inventory.get(inventory_id)
+        if record is None:
+            raise ParamError(
+                f"库存记录 {inventory_id} 不存在",
+                hint="库存 ID 不是零部件 ID：先用 inventory_page 或 inventory_warning 拿到真实 ID",
+            )
+        return ToolResult.success(inventory_view(record))
+
+    @server.tool()
+    @envelope
+    async def inventory_page(
+        current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
+        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+    ) -> ToolResult:
+        """分页浏览库存快照（按库位/批次一条记录）。只看预警项请用 inventory_warning。"""
+        page = await deps.inventory.page(page_of(current, size))
+        return ToolResult.success(page_view(page, inventory_view))
+
+    @server.tool()
+    @envelope
+    async def inventory_check(
+        part_id: Annotated[int, Field(description="零部件 ID")],
+    ) -> ToolResult:
+        """查某个零部件在所有库位/批次的库存汇总（总量、安全库存、缺口、批次明细）。
+
+        回答「这件还能做多少台」「是不是该补货」用这个，别用单条库存记录下结论：
+        同一零部件往往分散在多个批次，只看一条会低估或缺货。
+        """
+        pid = param_id("part_id", part_id)
+        rows = tuple(row for row in await deps.inventory.list_all() if row.part_id == pid)
+        if not rows:
+            raise ParamError(
+                f"零部件 {pid} 没有任何库存记录",
+                hint="先确认零部件 ID 正确（part_search / part_page），再查库存",
+            )
+        return ToolResult.success(stock_summary(pid, list(rows)))
+
+    @server.tool()
+    @envelope
+    async def inventory_warning() -> ToolResult:
+        """列出所有低于安全库存的批次，按缺口从大到小排序。
+
+        「哪些件快没了」的标准入口。返回里的 shortage 是距安全库存还差多少件，
+        直接用它决定补货数量，不要自己拿 safeStock 减 quantity。
+        """
+        rows = await deps.inventory.list_below_safe()
+        items = sorted(
+            (inventory_view(row) for row in rows),
+            key=lambda view: view["shortage"],
+            reverse=True,
+        )
+        return ToolResult.success(
+            {
+                "records": items,
+                "total": len(items),
+                "totalShortage": sum(int(view["shortage"]) for view in items),
+            }
+        )
+
+    @server.tool()
+    @envelope
+    async def inventory_inbound(
+        id: Annotated[int, Field(description="库存记录 ID")],
+        quantity: Annotated[int, Field(description="入库数量（件），必须 > 0")],
+    ) -> ToolResult:
+        """入库：给指定库存记录增加数量，返回变更后的快照。
+
+        写操作，会进入人工审批。批次与库位不会因入库而改变；新批次请单独建档。
+        """
+        inventory_id = param_id("id", id)
+        delta = param_int("入库数量", quantity, minimum=1)
+        updated = await deps.inventory.inbound(inventory_id, delta)
+        return ToolResult.success(inventory_view(updated))
+
+    @server.tool()
+    @envelope
+    async def inventory_outbound(
+        id: Annotated[int, Field(description="库存记录 ID")],
+        quantity: Annotated[int, Field(description="出库数量（件），必须 > 0")],
+    ) -> ToolResult:
+        """出库：从指定库存记录扣减数量，返回变更后的快照。
+
+        出库不能超过现有库存（ERP 会拒绝，负库存等于账实不符）。
+        提交前先用 inventory_query 或 inventory_check 确认手里真的有这么多。
+        写操作，会进入人工审批。
+        """
+        inventory_id = param_id("id", id)
+        delta = param_int("出库数量", quantity, minimum=1)
+        updated = await deps.inventory.outbound(inventory_id, delta)
+        return ToolResult.success(inventory_view(updated))
