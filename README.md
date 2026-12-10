@@ -15,7 +15,7 @@
 | 缺字段补全 | 必要参数缺失时返回表单规格，前端渲染输入框，用户填完再继续 |
 | Rubric 评审 | 回答不达标会打回重做；评审超时/报错一律放行（不让评审器成为新故障源） |
 | 长期记忆 | 跨会话记稳定偏好（「下单默认现结」），按提问召回注入 |
-| Skills | 操作手册索引进提示词，正文用 `load_skill` 按需加载（渐进披露） |
+| Skills | 操作手册索引进提示词，正文 `read_skill`、资源 `read_skill_resource` 按需加载；声明 `runtime` 的技能可在沙箱内 `run_skill`（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
 | 子 Agent | 多步统计交给只读分析子 Agent，上下文只回一段结论 |
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only` 容器里算数，不降级到宿主执行 |

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,21 +24,33 @@ from typing import Any
 import yaml
 from langchain_core.tools import BaseTool, tool
 
-from ..shared.errors import ParamError
+from ..shared.envelope import ToolResult, serialize
+from ..shared.errors import BusinessError, ParamError
 from ..shared.log import get_logger
 
 __all__ = [
-    "SKILL_TOOL",
+    "FETCH_TOOL",
+    "LIST_TOOL",
+    "MAX_RESOURCE",
+    "READ_TOOL",
+    "RUN_TOOL",
     "Skill",
-    "build_skill_tool",
     "index_prompt",
     "load_skills",
+    "skill_tools",
 ]
 
 logger = get_logger(__name__)
 
-#: 模型看到的工具名。
-SKILL_TOOL = "load_skill"
+#: 模型看到的工具名。四个工具对应「渐进披露」的四步：
+#: 看目录 → 读正文 → 取资源 → （沙箱内）跑脚本。
+LIST_TOOL = "list_skills"
+READ_TOOL = "read_skill"
+FETCH_TOOL = "read_skill_resource"
+RUN_TOOL = "run_skill"
+
+#: 资源文件上限：技能自带的样例数据不该把上下文吃光。
+MAX_RESOURCE = 8000
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -50,9 +63,23 @@ class Skill:
     name: str
     description: str
     body: str
+    #: 技能目录（用来读资源文件）；单文件技能为空
+    home: Path | None = None
+    #: 目录下可读的资源（相对路径）
+    resources: tuple[str, ...] = ()
+    #: front-matter 里的 runtime 声明（run_skill 用）；没声明就不能跑
+    runtime: dict[str, Any] | None = None
 
     def index_line(self) -> str:
-        return f"- {self.name}：{self.description}（需要时用 {SKILL_TOOL} 加载正文）"
+        return f"- {self.name}：{self.description}（需要时用 {READ_TOOL} 取正文）"
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "resources": list(self.resources),
+            "runnable": self.runtime is not None,
+        }
 
 
 def load_skills(directory: Path) -> tuple[Skill, ...]:
@@ -63,7 +90,9 @@ def load_skills(directory: Path) -> tuple[Skill, ...]:
 
     skills: list[Skill] = []
     seen: set[str] = set()
-    for path in sorted(directory.glob("*.md")):
+    # 两种布局都支持：`<name>.md`（单文件）与 `<name>/SKILL.md`（带资源与脚本的目录）
+    candidates = sorted(directory.glob("*.md")) + sorted(directory.glob("*/SKILL.md"))
+    for path in candidates:
         skill = _parse(path)
         if skill is None:
             continue
@@ -99,7 +128,29 @@ def _parse(path: Path) -> Skill | None:
         logger.error("技能正文为空，跳过：%s", path.name)
         return None
 
-    return Skill(name=name, description=description, body=body.strip()[:MAX_BODY])
+    home = path.parent if path.name == "SKILL.md" else None
+    runtime = meta.get("runtime") if isinstance(meta.get("runtime"), dict) else None
+    return Skill(
+        name=name,
+        description=description,
+        body=body.strip()[:MAX_BODY],
+        home=home,
+        resources=_resources(home),
+        runtime=runtime,
+    )
+
+
+def _resources(home: Path | None) -> tuple[str, ...]:
+    """技能目录下的资源（排除 SKILL.md 自己）。只收一层，递归没必要也不安全。"""
+    if home is None:
+        return ()
+    return tuple(
+        sorted(
+            item.name
+            for item in home.iterdir()
+            if item.is_file() and item.name != "SKILL.md" and not item.name.startswith(".")
+        )
+    )
 
 
 def _split_front_matter(text: str) -> tuple[dict[str, Any] | None, str]:
@@ -124,29 +175,154 @@ def index_prompt(skills: tuple[Skill, ...]) -> str:
     lines = [
         "## 可用技能",
         "下面是需要时才加载的操作手册。先判断是否适用，用到再用 "
-        f"{SKILL_TOOL} 取正文——不要凭印象复述步骤。",
+        f"{READ_TOOL} 取正文——不要凭印象复述步骤。",
         *[skill.index_line() for skill in skills],
     ]
     return "\n".join(lines)
 
 
-def build_skill_tool(skills: tuple[Skill, ...]) -> BaseTool:
-    """造 load_skill 工具。技能表在装配时固定，运行期不再读盘。"""
+def skill_tools(
+    skills: tuple[Skill, ...],
+    *,
+    runner: Callable[[str], Awaitable[tuple[int, str]]] | None = None,
+) -> list[BaseTool]:
+    """造技能工具。技能表在装配时固定，运行期不再读盘。
+
+    ``runner`` 是沙箱执行入口（命令 → (退出码, 输出)）。没给就不注册 ``run_skill``：
+    在宿主上直接跑技能脚本等于把 shell 交给模型，宁可少一个工具。
+    """
     catalogue = {skill.name: skill for skill in skills}
 
-    @tool(SKILL_TOOL)
-    def load_skill(name: str) -> str:
-        """加载一份操作手册的正文（例如采购分析的统计口径、供应商准入步骤）。
+    @tool(LIST_TOOL)
+    def list_skills() -> str:
+        """列出可用的操作手册（名称、一句话说明、是否有资源/可运行脚本）。
 
-        只在需要按固定步骤做事时调用；普通问答不要加载。
+        系统提示里已经有索引；只有在不确定有哪些技能、或要看某个技能有什么资源时才调用。
         """
-        skill = catalogue.get(name)
-        if skill is None:
-            available = "、".join(sorted(catalogue)) or "（当前没有可用技能）"
-            raise ParamError(
-                f"没有这个技能：{name}",
-                hint=f"可用的技能有：{available}",
-            )
-        return skill.body
+        return serialize(
+            ToolResult.success({"skills": [skill.summary() for skill in skills]})
+        )
 
-    return load_skill
+    @tool(READ_TOOL)
+    def read_skill(name: str) -> str:
+        """读一份操作手册的正文（例如采购统计口径、供应商准入步骤）。
+
+        只在需要按固定步骤做事时调用；普通问答不要读。
+        """
+        skill = _need(catalogue, name)
+        payload: dict[str, object] = {
+            "name": skill.name,
+            "description": skill.description,
+            "body": skill.body,
+        }
+        if skill.resources:
+            payload["resources"] = list(skill.resources)
+        return serialize(ToolResult.success(payload))
+
+    @tool(FETCH_TOOL)
+    def read_skill_resource(name: str, path: str) -> str:
+        """读技能目录下的一个资源文件（模板、样例数据、脚本源码）。
+
+        先 read_skill 看有哪些资源，再读需要的那一个。
+        """
+        skill = _need(catalogue, name)
+        if not skill.resources:
+            raise ParamError(
+                f"技能 {name} 没有资源文件",
+                hint="直接读正文即可；资源只在多文件技能里才有",
+            )
+        cleaned = path.strip()
+        if cleaned not in skill.resources:
+            raise ParamError(
+                f"技能 {name} 里没有 {cleaned}",
+                hint=f"可读的资源：{'、'.join(skill.resources)}",
+            )
+        if skill.home is None:  # resources 非空时一定来自目录布局，这里只是兜底
+            raise ParamError(f"技能 {name} 没有目录", hint="单文件技能没有资源可读")
+        text = (skill.home / cleaned).read_text(encoding="utf-8")
+        return serialize(
+            ToolResult.success(
+                {"name": name, "path": cleaned, "text": text[:MAX_RESOURCE]}
+            )
+        )
+
+    tools: list[BaseTool] = [list_skills, read_skill, read_skill_resource]
+    if runner is not None:
+        tools.append(_run_tool(catalogue, runner))
+    return tools
+
+
+def _need(catalogue: dict[str, Skill], name: str) -> Skill:
+    skill = catalogue.get(name.strip())
+    if skill is None:
+        available = "、".join(sorted(catalogue)) or "（当前没有可用技能）"
+        raise ParamError(f"没有这个技能：{name}", hint=f"可用的技能有：{available}")
+    return skill
+
+
+def _run_tool(
+    catalogue: dict[str, Skill], runner: Callable[[str], Awaitable[tuple[int, str]]]
+) -> BaseTool:
+    """run_skill：只跑技能自己声明的入口，参数只能填值不能改命令。
+
+    这条边界是刻意的：``run_skill(name, {"url": ...})`` 里模型能控制的只有值，
+    解释器、入口文件、超时全部来自技能文件——否则它就退化成「任意命令执行」。
+    """
+
+    @tool(RUN_TOOL)
+    async def run_skill(name: str, params: dict[str, str] | None = None) -> str:
+        """在沙箱里运行技能声明的脚本（例如抓取网页、生成文件）。
+
+        只有声明了 runtime 的技能能跑；参数名必须是技能里声明过的。
+        输出会被截断，不要指望它返回大文件。
+        """
+        skill = _need(catalogue, name)
+        runtime = skill.runtime
+        if runtime is None:
+            raise ParamError(
+                f"技能 {name} 不可执行",
+                hint="它没有声明 runtime；直接按正文步骤操作即可",
+            )
+        entry = str(runtime.get("entry") or "")
+        if not entry:
+            raise ParamError(f"技能 {name} 的 runtime 缺少 entry")
+
+        declared = runtime.get("params") or {}
+        provided = params or {}
+        unknown = sorted(set(provided) - set(declared))
+        if unknown:
+            raise ParamError(
+                f"技能 {name} 不接受参数：{'、'.join(unknown)}",
+                hint=f"可用参数：{'、'.join(sorted(declared)) or '（无）'}",
+            )
+        missing = [
+            key
+            for key, spec in declared.items()
+            if isinstance(spec, dict) and spec.get("required") and key not in provided
+        ]
+        if missing:
+            raise ParamError(
+                f"技能 {name} 缺少参数：{'、'.join(missing)}",
+                hint="这些参数是技能声明的必填项",
+            )
+
+        interpreter = str(runtime.get("interpreter") or "python")
+        args = [interpreter, entry]
+        for key in sorted(provided):
+            args.extend([f"--{key}", str(provided[key])])
+        code, output = await runner(" ".join(args))
+        payload = {
+            "name": name,
+            "ok": code == 0,
+            "exitCode": code,
+            "output": output[:MAX_RESOURCE],
+        }
+        result = ToolResult.success(payload) if code == 0 else ToolResult.failure(
+            BusinessError(
+                f"技能 {name} 执行失败（退出码 {code}）",
+                hint="看 output 里的报错；参数格式不对是最常见原因",
+            )
+        )
+        return serialize(result)
+
+    return run_skill

@@ -13,7 +13,7 @@ monkeypatch 全局变量——那是测试污染的老来源。
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import cast
 
@@ -36,7 +36,7 @@ from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, sandbox_tool
-from ..agent.skills import build_skill_tool, index_prompt, load_skills
+from ..agent.skills import index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
@@ -60,6 +60,22 @@ def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
 
 
 logger = get_logger(__name__)
+
+
+def _skill_runner(settings: Settings) -> Callable[[str], Awaitable[tuple[int, str]]] | None:
+    """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。"""
+    if not settings.sandbox_enabled:
+        return None
+
+    sandbox = DockerSandbox(
+        image=settings.sandbox_image, timeout=settings.sandbox_timeout_seconds
+    )
+
+    async def _run(command: str) -> tuple[int, str]:
+        result = await sandbox.run(command)
+        return result.exit_code, f"{result.stdout}{result.stderr}".strip()
+
+    return _run
 
 
 def _open_storage(settings: Settings) -> MongoStores | None:
@@ -159,7 +175,8 @@ def create_app(
                 # 默认关闭：外部网络是新的故障源与合规面，要用就显式打开
                 extras.extend(web_tools())
             if skills:
-                extras.append(build_skill_tool(skills))
+                # run_skill 只在开了沙箱时注册：在宿主上跑技能脚本等于把 shell 交给模型
+                extras.extend(skill_tools(skills, runner=_skill_runner(resolved)))
             if resolved.sandbox_enabled:
                 # 默认关闭的能力：开启后模型才能跑代码做精确计算
                 extras.append(

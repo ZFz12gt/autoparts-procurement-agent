@@ -6,16 +6,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 
 import pytest
 
 from autoparts.agent.skills import (
     MAX_BODY,
-    SKILL_TOOL,
-    build_skill_tool,
+    READ_TOOL,
     index_prompt,
     load_skills,
+    skill_tools,
 )
 from autoparts.shared.errors import ParamError
 
@@ -152,7 +154,7 @@ def test_index_lists_names_but_not_bodies(tmp_path: Path) -> None:
     text = index_prompt(skills)
 
     assert "demo" in text
-    assert SKILL_TOOL in text
+    assert READ_TOOL in text
     assert "正文内容" not in text  # 渐进披露的核心：索引里不放正文
 
 
@@ -166,19 +168,22 @@ def test_index_tells_the_model_not_to_guess(tmp_path: Path) -> None:
     assert "不要凭印象" in index_prompt(load_skills(tmp_path))
 
 
-def test_tool_returns_the_body(tmp_path: Path) -> None:
+def tools_of(skills: object) -> dict[str, object]:
+    return {tool.name: tool for tool in skill_tools(skills)}  # type: ignore[arg-type]
+
+
+def test_read_returns_the_body(tmp_path: Path) -> None:
     write(tmp_path, "demo.md", skill_md())
-    skills = load_skills(tmp_path)
 
-    tool = build_skill_tool(skills)
+    tools = tools_of(load_skills(tmp_path))
 
-    assert "正文内容" in tool.invoke({"name": "demo"})
+    assert "正文内容" in tools["read_skill"].invoke({"name": "demo"})
 
 
 def test_unknown_skill_lists_the_available_ones(tmp_path: Path) -> None:
     """报错要能让模型改一次就过：把可用名字给它。"""
     write(tmp_path, "demo.md", skill_md())
-    tool = build_skill_tool(load_skills(tmp_path))
+    tool = tools_of(load_skills(tmp_path))["read_skill"]
 
     with pytest.raises(ParamError) as excinfo:
         tool.invoke({"name": "nope"})
@@ -187,7 +192,7 @@ def test_unknown_skill_lists_the_available_ones(tmp_path: Path) -> None:
 
 
 def test_unknown_skill_with_no_skills_at_all(tmp_path: Path) -> None:
-    tool = build_skill_tool(())
+    tool = tools_of(())["read_skill"]
 
     with pytest.raises(ParamError) as excinfo:
         tool.invoke({"name": "anything"})
@@ -196,6 +201,116 @@ def test_unknown_skill_with_no_skills_at_all(tmp_path: Path) -> None:
 
 
 def test_tool_description_scopes_its_use(tmp_path: Path) -> None:
-    tool = build_skill_tool(load_skills(tmp_path))
+    tool = tools_of(load_skills(tmp_path))["read_skill"]
 
-    assert "普通问答不要加载" in (tool.description or "")
+    assert "普通问答不要读" in (tool.description or "")
+
+
+# ---------------------------------------------------------------- 目录布局与四个工具
+
+
+def write_bundle(root: Path, *, runtime: str = "") -> Path:
+    """造一个带资源的多文件技能（旧项目的布局）。"""
+    home = root / "bundle"
+    home.mkdir()
+    (home / "SKILL.md").write_text(
+        "---\nname: bundle\ndescription: 带资源的技能\n"
+        + runtime
+        + "---\n\n# 正文\n\n按步骤做。\n",
+        encoding="utf-8",
+    )
+    (home / "template.csv").write_text("型号,数量\n", encoding="utf-8")
+    return root
+
+
+def test_directory_layout_is_loaded_with_resources(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+
+    (skill,) = load_skills(tmp_path)
+
+    assert skill.name == "bundle"
+    assert skill.resources == ("template.csv",)
+    assert skill.home is not None
+
+
+def test_list_skills_summarises(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    payload = json.loads(tools["list_skills"].invoke({}))
+
+    assert payload["data"]["skills"][0]["name"] == "bundle"
+    assert payload["data"]["skills"][0]["resources"] == ["template.csv"]
+    assert payload["data"]["skills"][0]["runnable"] is False
+
+
+def test_read_resource_returns_the_file(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    assert "型号,数量" in tools["read_skill_resource"].invoke(
+        {"name": "bundle", "path": "template.csv"}
+    )
+
+
+def test_read_resource_rejects_paths_outside_the_skill(tmp_path: Path) -> None:
+    """资源名必须是白名单里的一个：否则 ../ 又能读到任意文件。"""
+    write_bundle(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    with pytest.raises(ParamError) as excinfo:
+        tools["read_skill_resource"].invoke({"name": "bundle", "path": "../../etc/passwd"})
+
+    assert "template.csv" in str(excinfo.value.to_dict()["hint"])
+
+
+def test_run_skill_is_not_registered_without_a_runner(tmp_path: Path) -> None:
+    """没沙箱就不该有这个工具：在宿主上跑脚本等于把 shell 交给模型。"""
+    write_bundle(tmp_path)
+
+    assert "run_skill" not in tools_of(load_skills(tmp_path))
+
+
+def test_run_skill_requires_a_runtime_declaration(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    calls: list[str] = []
+
+    async def runner(command: str) -> tuple[int, str]:
+        calls.append(command)
+        return 0, "ok"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    with pytest.raises(ParamError):
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+
+
+def test_run_skill_uses_declared_entry_and_validates_params(tmp_path: Path) -> None:
+    write_bundle(
+        tmp_path,
+        runtime=(
+            "runtime:\n  entry: run.py\n  interpreter: python\n  timeout: 30\n"
+            "  params:\n    url: {required: true}\n"
+        ),
+    )
+    calls: list[str] = []
+
+    async def runner(command: str) -> tuple[int, str]:
+        calls.append(command)
+        return 0, "抓完了"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    payload = json.loads(
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle", "params": {"url": "https://x"}}))
+    )
+
+    assert payload["data"]["output"] == "抓完了"
+    assert calls == ["python run.py --url https://x"]
+
+    with pytest.raises(ParamError):
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle", "params": {}}))
+    with pytest.raises(ParamError):
+        asyncio.run(
+            tools["run_skill"].ainvoke({"name": "bundle", "params": {"url": "x", "evil": "y"}})
+        )
