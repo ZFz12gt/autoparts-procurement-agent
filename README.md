@@ -1,64 +1,162 @@
 # 汽车零部件智能采购助手
 
-基于 **DeepAgent + LangGraph + MCP** 的汽车零部件采购 Agent。
-按 Harness Engineering 的 **Planning → Executing → Review → Result** 组织执行，
-前端实时展示阶段、待办、工具调用与人工审批中断。
+用自然语言查零部件、看库存、下采购单。**写操作必须先过人**，关键字段缺失时先出表单要数据。
 
-> 当前进度：`C01 工程骨架`（见 [docs/ROADMAP.md](docs/ROADMAP.md)）
+一个可运行的 Agent 工程样本：MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染，
+四层架构由 `import-linter` 在 CI 里强制，1168 个测试守着边界行为。
 
-## 技术栈
+## 它能做什么
 
-| 层 | 技术 |
+| 能力 | 说明 |
 | --- | --- |
-| LLM | OpenAI 兼容端点，默认 DeepSeek |
-| Agent | DeepAgent + LangGraph（中断/恢复、子 Agent、checkpoint） |
-| 工具协议 | FastMCP + SSE |
-| Web | FastAPI + Uvicorn（SSE 流式） |
-| 前端 | Next.js + React + TailwindCSS |
-| 存储 | MongoDB |
+| 23 个 MCP 工具 | 零部件 5 / 供应商 5 / 库存 6 / 订单 7（另有 1 个 `server_info` 排障用） |
+| 四阶段 Harness | 规划 → 执行 → 审查 → 完成，阶段是**图状态**，前端进度条读它 |
+| 人工审批（HITL） | 8 个写工具执行前 `interrupt`，等人批准；拒绝不抛异常，模型能向用户解释 |
+| 缺字段补全 | 必要参数缺失时返回表单规格，前端渲染输入框，用户填完再继续 |
+| Rubric 评审 | 回答不达标会打回重做；评审超时/报错一律放行（不让评审器成为新故障源） |
+| 长期记忆 | 跨会话记稳定偏好（「下单默认现结」），按提问召回注入 |
+| Skills | 操作手册索引进提示词，正文用 `load_skill` 按需加载（渐进披露） |
+| 子 Agent | 多步统计交给只读分析子 Agent，上下文只回一段结论 |
+| 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
+| 代码沙箱 | 默认关闭；开启后在 `--network none --read-only` 容器里算数，不降级到宿主执行 |
+
+## 架构
+
+```mermaid
+flowchart TB
+    Web["前端 Next.js<br/>SSE 解析 / 阶段条 / 工具卡片 / 审批卡 / 表单 / 图表"]
+    API["api · 入站适配器<br/>FastAPI + SSE + 会话存储"]
+    MCP["mcp · 入站适配器<br/>FastMCP Server（23 个工具）"]
+    Agent["agent · 应用编排<br/>create_agent + 中间件 + 提示词 + 子 Agent"]
+    Infra["infrastructure · 出站适配器<br/>ERP HTTP 客户端 / 假 ERP"]
+    Domain["domain · 纯领域<br/>实体 / 不变量 / 端口 / 视图"]
+    Shared["shared · 横切<br/>异常分层 / 信封 / 日志 / 分页"]
+
+    Web -->|"POST /api/chat（SSE）"| API
+    API --> Agent
+    Agent -->|"MCP over SSE"| MCP
+    MCP --> Infra
+    Infra -->|"HTTP"| ERP[("ERP 系统")]
+    Domain -.->|"被依赖"| MCP
+    Domain -.-> Infra
+    Shared -.->|"无业务依赖"| Agent
+```
+
+依赖方向由上至下，`domain` 不 import 任何框架；`shared` 不 import 任何业务层。
+这四条契约写在 `.importlinter` 里，`lint-imports` 在 CI 中强制。
+
+一次对话的流程：
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant A as API
+    participant G as Agent 图
+    participant T as MCP 工具
+    participant R as 评审器
+
+    U->>A: POST /api/chat
+    A-->>U: start / phase(planning)
+    A->>G: 历史 + 本轮提问
+    G-->>U: phase(executing) + tool_start / tool_end
+    G->>T: 只读工具（直接执行）
+    G->>T: 写工具 → interrupt，流停在 approval 帧
+    U->>A: POST /api/chat/approval（approve）
+    A->>G: Command(resume=approve)
+    G->>T: 执行写操作
+    G-->>U: token… → phase(reviewing) → review → done
+    R-->>G: 不达标则打回重做（最多 3 次）
+```
 
 ## 快速开始
 
-```bash
-make install        # 安装开发依赖（uv）
-cp backend/.env.example backend/.env   # 填入 DEEPSEEK_API_KEY
-make check          # lint + type + 分层契约 + 测试
-```
-
-Windows 上没有 `make` 时，等价命令：
+前置：Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 20+；跑沙箱另需 Docker。
 
 ```bash
-cd backend && uv sync --group dev
-cd backend && uv run python tasks.py check
+cd backend
+uv sync --group dev
+cp .env.example .env          # 填入 DEEPSEEK_API_KEY
+uv run python -m autoparts.infrastructure.mock_erp   # 终端 1：假 ERP（8081）
+uv run python -m autoparts.mcp                       # 终端 2：MCP Server（8080）
+uv run python -m autoparts.api                       # 终端 3：API（8000）
 ```
 
-## 工程规范
+```bash
+cd frontend
+npm ci
+npm run dev                   # http://localhost:3000
+```
 
-| 命令 | 作用 |
+没有密钥也能跑工具链：MCP Server 与假 ERP 不调模型，只有 API/Agent 进程需要 `DEEPSEEK_API_KEY`。
+
+## 质量门禁
+
+```bash
+cd backend && uv run python tasks.py check   # ruff + mypy + import-linter + pytest（覆盖率 80% 门槛）
+cd frontend && npm run check                 # tsc --noEmit + vitest
+```
+
+| 门禁 | 现状 |
 | --- | --- |
-| `tasks.py lint` | ruff 静态检查 |
-| `tasks.py format` | ruff 格式化 |
-| `tasks.py type` | mypy 类型检查 |
-| `tasks.py import-lint` | 分层依赖契约校验（domain 不许碰框架） |
-| `tasks.py test` | pytest + 覆盖率门槛 80% |
-| `tasks.py check` | 提交前必跑 |
+| 后端测试 | 1168 个用例，覆盖率 99.95% |
+| 前端测试 | 102 个用例（SSE 解析器、状态归约、表单、图表坐标） |
+| 真容器验收 | 5 个用例真的起 docker，验证 `--network none` / `--read-only` 生效 |
+| 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
-`Makefile` 只是 `backend/tasks.py` 的薄封装，唯一事实来源是脚本本身。
+## 关键设计决策
 
-## 项目结构
+1. **领域层不认识 HTTP**：`DomainError` 继承 `ValueError`，状态码由调用方决定。领域逻辑放进 HTTP 语境，
+   测试就会开始断言 400/409，而它们其实与业务无关。
+2. **信封唯一出口**：所有工具的返回值由 `shared/envelope.py` 的装饰器生成——序列化、异常归一、
+   输出预算、耗时日志都在一处。业务代码里没有 `json.dumps`，也没有 `try/except`。
+3. **失败信封必带 `hint`、不带 `data`**：模型读 `hint` 才知道下一步怎么改；
+   带上半截脏数据，它就会拿着错数字继续算。
+4. **审批按工具名白名单，不按参数风险打分**：审批的失效方式是「该拦的没拦」。
+   风险评分能拦下「金额超 5 万」，改一个数字就放行；白名单挡不住小额垃圾单，但一次都不会漏。
+   8 个写工具硬编码在代码里，不做成配置——安全边界不该跟着 yaml 变。
+5. **评审失败放行**：评审是附加保障，不是主流程。超时/解析失败都降级放行并记日志，
+   宁可漏审一次，也不让评审器把用户卡在一个永远等不到的回答上。
+6. **阶段是结构化状态，不是模型自述**：前端进度条和评审触发都读图状态里的 `phase`，
+   中间件维护它；模型说什么都不影响进度条。
+7. **契约测试覆盖前后端**：`tests/contract/` 断言 23 个工具的信封结构、错误分类、
+   以及「自称写操作的工具必须在审批白名单里」——后者上线后当场抓到一个漏描述的工具。
+8. **降级分场景**：提示词缺失/LLM 密钥缺失 → 启动即失败（Agent 根本干不了活）；
+   MCP 连不上 → 降级无工具模式继续跑（ERP 挂了不该让整个服务起不来），
+   此时不注册委派工具（没有数据源的分析子 Agent 只会编数字）。
+
+## 目录结构
 
 ```
-backend/src/autoparts/
-├── api/              入站适配器：HTTP + SSE
-├── mcp/              入站适配器：MCP Server（工具）
-├── agent/            应用编排：装配、Harness、中间件、工具、子 Agent
-├── infrastructure/   出站适配器：ERP HTTP、MongoDB、沙箱
-├── domain/           纯领域：实体、不变量、端口（零 IO 零框架）
-└── shared/           横切：日志、异常、信封、分页
+backend/
+├── src/autoparts/
+│   ├── api/              入站适配器：FastAPI 工厂、SSE 编码、会话存储、路由
+│   ├── mcp/              入站适配器：FastMCP Server、工具注册、依赖注入
+│   ├── agent/            应用编排：装配、Harness、中间件、提示词、记忆、Skills、子 Agent、沙箱
+│   ├── infrastructure/   出站适配器：ERP HTTP 客户端、映射器、仓储、假 ERP
+│   ├── domain/           纯领域：实体、不变量、端口、视图（零 IO 零框架）
+│   └── shared/           横切：异常分层、信封、日志、分页
+├── harness.yaml          声明式流程配置（阶段标签、评审策略、任务类型关键词、Rubric）
+├── prompts/main.md       系统提示词
+├── skills/*.md           操作手册（SOP）
+├── tests/                unit / contract / integration / e2e
+└── tasks.py              唯一任务入口（lint / type / test / check）
+frontend/
+└── src/
+    ├── app/              Next App Router 页面与样式
+    ├── components/       对话面板、阶段条、审批卡与表单、图表、历史侧边栏
+    └── lib/              SSE 解析器、状态归约、表单/图表解析（全部纯函数 + 单测）
 ```
 
-依赖只能自上而下，由 `import-linter` 在 CI 中强制。
+## 已知边界（说实话的部分）
 
-## 许可
+- **会话与记忆存内存**：进程重启即丢。多副本部署要换 Postgres/Redis saver 与持久化记忆，
+  否则审批请求打到别的副本会「找不到待审批的操作」。
+- **评审用规则 + 可选模型**：没有 `DEEPSEEK_API_KEY` 时只跑本地规则（空答案、无数字），
+  不是完整的语义评审。
+- **子 Agent 只有一层**：不支持子 Agent 再委派——递归的深度限制、超时、成本上限都是新坑。
+- **沙箱默认关闭**：默认开启的能力早晚会咬人；开启后需要本机 Docker，缺失时会明确报错而不是降级执行。
+- **前端单页**：没有鉴权、没有多用户，会话靠 ID 区分。
 
-MIT，见 [LICENSE](LICENSE)。
+## 路线图
+
+见 [docs/ROADMAP.md](docs/ROADMAP.md)：49 个规划提交，一个功能一个提交，每个提交都能跑、有测试、有文档同步。
