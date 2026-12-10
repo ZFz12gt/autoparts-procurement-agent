@@ -10,6 +10,7 @@
 
 import { useState } from "react";
 
+import PhaseBar from "@/components/PhaseBar";
 import { streamChat } from "@/lib/api";
 import { addUser, EMPTY_TURN, reduce, type TurnItem, type TurnState } from "@/lib/turn";
 
@@ -35,6 +36,7 @@ export default function ChatPanel() {
 
   return (
     <section className="panel">
+      <PhaseBar visited={state.visited} current={state.phase} />
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
         {state.items.map((item) => (

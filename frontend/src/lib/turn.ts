@@ -26,6 +26,8 @@ export interface TurnState {
   items: TurnItem[];
   phase: Phase | null;
   phaseLabel: string;
+  /** 这一轮真实经过的阶段（去重、按顺序）：进度条据此区分「已过」与「跳过」。 */
+  visited: Phase[];
   sessionId: string | null;
   /** 流是否结束（收到 done / error / approval）。界面据此决定能不能再发消息。 */
   settled: boolean;
@@ -35,6 +37,7 @@ export const EMPTY_TURN: TurnState = {
   items: [],
   phase: null,
   phaseLabel: "",
+  visited: [],
   sessionId: null,
   settled: false,
 };
@@ -56,6 +59,10 @@ export function addUser(state: TurnState, text: string): TurnState {
   return {
     ...state,
     items: [...state.items, { kind: "user", id: nextId("user"), text }],
+    // 新一轮开始：阶段清空，进度条重新从「规划」点亮
+    phase: null,
+    phaseLabel: "",
+    visited: [],
     settled: false,
   };
 }
@@ -111,7 +118,14 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
     }
 
     case "phase":
-      return { ...state, phase: event.phase, phaseLabel: event.label };
+      return {
+        ...state,
+        phase: event.phase,
+        phaseLabel: event.label,
+        visited: state.visited.includes(event.phase)
+          ? state.visited
+          : [...state.visited, event.phase],
+      };
 
     case "review":
       if (event.verdict === "timeout") {

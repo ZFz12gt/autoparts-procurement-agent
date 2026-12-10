@@ -268,3 +268,60 @@ body {
   font-size: 13px;
   color: var(--muted);
 }
+
+/* ---------- 阶段进度条 ---------- */
+.phasebar {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.phase {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+
+/* 阶段之间的连接线：用伪元素而不是额外的 <li>，读屏不会被念成「第五步」 */
+.phase + .phase::before {
+  content: "";
+  width: 18px;
+  height: 1px;
+  background: var(--border);
+  margin-right: 3px;
+}
+
+.phase.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.phase.active .mark {
+  color: var(--accent);
+}
+
+.phase.done {
+  color: #9fb3cc;
+}
+
+.phase.done .mark {
+  color: #34d399;
+}
+
+.phase.skipped {
+  opacity: 0.55;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
