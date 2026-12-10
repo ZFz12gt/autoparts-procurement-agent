@@ -22,7 +22,7 @@ from autoparts.domain.enums import (
 )
 from autoparts.domain.inventory import Inventory
 from autoparts.domain.order import OrderDetail, PurchaseOrder
-from autoparts.domain.part import Part
+from autoparts.domain.part import Part, PartDraft
 from autoparts.domain.supplier import Supplier
 
 PART_DEFAULTS: dict[str, Any] = {
@@ -92,6 +92,16 @@ MakeOrder = Callable[..., PurchaseOrder]
 def make_part() -> MakePart:
     def _make(**overrides: Any) -> Part:
         return Part(**{**PART_DEFAULTS, **overrides})
+
+    return _make
+
+
+@pytest.fixture
+def make_part_draft() -> Callable[..., PartDraft]:
+    draft_defaults = {key: value for key, value in PART_DEFAULTS.items() if key != "id"}
+
+    def _make(**overrides: Any) -> PartDraft:
+        return PartDraft(**{**draft_defaults, **overrides})
 
     return _make
 

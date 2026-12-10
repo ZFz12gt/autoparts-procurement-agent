@@ -165,3 +165,48 @@ def test_part_uses_slots(make_part: MakePart) -> None:
 def test_equal_parts_are_equal(make_part: MakePart) -> None:
     assert make_part() == make_part()
     assert make_part(name="空气滤清器") != make_part()
+
+
+# ---------------------------------------------------------------- 草稿（未入库）
+
+
+def test_draft_has_no_id(make_part_draft: Any) -> None:
+    """新建零部件时 ERP 才分配 id，草稿类型故意不带 id。"""
+    draft = make_part_draft()
+    assert not hasattr(draft, "id")
+    assert draft.part_code == "AP-1001"
+
+
+def test_draft_normalizes_like_part(make_part_draft: Any) -> None:
+    draft = make_part_draft(part_code=" ap-3003 ", applicable_models=["宝马3系", " 宝马3系 "])
+
+    assert draft.part_code == "AP-3003"
+    assert draft.applicable_models == ("宝马3系",)
+
+
+INVALID_DRAFT_CASES: list[tuple[str, dict[str, Any], str]] = [
+    ("内部编码缺前缀", {"part_code": "P-1001"}, "内部编码"),
+    ("车型为空", {"applicable_models": []}, "适用车型"),
+    ("采购价为 0", {"purchase_price": Decimal("0")}, "采购价"),
+    ("预警值为负", {"stock_warning_value": -1}, "预警值"),
+    ("类别不认识", {"category": "不存在的类别"}, "类别"),
+]
+
+
+@pytest.mark.parametrize(("label", "overrides", "expected"), INVALID_DRAFT_CASES)
+def test_invalid_draft_is_rejected(
+    label: str, overrides: dict[str, Any], expected: str, make_part_draft: Any
+) -> None:
+    """草稿不是「随便写」的通道：字段规则与已入库零部件完全一致。"""
+    with pytest.raises(DomainError) as excinfo:
+        make_part_draft(**overrides)
+    assert expected in str(excinfo.value), label
+
+
+def test_part_to_draft_roundtrip(make_part: MakePart) -> None:
+    part = make_part()
+    draft = part.to_draft()
+
+    assert draft.part_code == part.part_code
+    assert draft.purchase_price == part.purchase_price
+    assert draft == part.to_draft()

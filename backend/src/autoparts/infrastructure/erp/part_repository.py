@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from ...domain.part import Part
+from ...domain.part import Part, PartDraft
 from ...shared.pagination import Page, PageQuery
 from .base import get_or_none, unwrap
 from .client import ErpClient
@@ -39,6 +39,6 @@ class ErpPartRepository:
         rows = unwrap(body) or ()
         return tuple(to_part(row) for row in rows)
 
-    async def create(self, part: Part) -> Part:
-        body = await self._client.post("/api/parts/create", payload=part_to_payload(part))
+    async def create(self, draft: PartDraft) -> Part:
+        body = await self._client.post("/api/parts/create", payload=part_to_payload(draft))
         return to_part(unwrap(body))

@@ -20,7 +20,7 @@ from ..shared.pagination import Page, PageQuery
 from .enums import OrderStatus, SupplierStatus
 from .inventory import Inventory
 from .order import OrderDetail, PurchaseOrder
-from .part import Part
+from .part import Part, PartDraft
 from .supplier import Supplier
 from .views import OrderLineView, OrderStatistics
 
@@ -48,7 +48,7 @@ class PartRepository(Protocol):
 
     async def list_by_supplier(self, supplier_id: int) -> tuple[Part, ...]: ...
 
-    async def create(self, part: Part) -> Part: ...
+    async def create(self, draft: PartDraft) -> Part: ...
 
 
 @runtime_checkable

@@ -32,7 +32,8 @@ async def test_server_exposes_tools_with_descriptions() -> None:
     async with Client(make_server()) as client:
         tools = await client.list_tools()
 
-    assert [tool.name for tool in tools] == ["server_info"]
+    names = [tool.name for tool in tools]
+    assert "server_info" in names
     # 描述是模型决定「要不要调这个工具」的唯一依据，空描述等于没这个工具
     assert all(tool.description for tool in tools)
 

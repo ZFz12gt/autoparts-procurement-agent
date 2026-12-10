@@ -26,7 +26,7 @@ from ...domain.enums import BrandLevel, CreditRating, OrderStatus, PartCategory,
 from ...domain.errors import DomainError
 from ...domain.inventory import Inventory
 from ...domain.order import OrderDetail, PurchaseOrder
-from ...domain.part import Part
+from ...domain.part import Part, PartDraft
 from ...domain.supplier import Supplier
 from ...domain.views import OrderLineView, OrderStatistics
 from ...shared.errors import InfrastructureError
@@ -270,7 +270,7 @@ def to_page(
 # ---------------------------------------------------------------- 出站：payload
 
 
-def part_to_payload(part: Part) -> dict[str, Any]:
+def part_to_payload(part: Part | PartDraft) -> dict[str, Any]:
     return {
         "partCode": part.part_code,
         "oemNumber": part.oem_number,

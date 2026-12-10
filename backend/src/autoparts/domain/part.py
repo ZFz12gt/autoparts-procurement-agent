@@ -3,12 +3,19 @@
 汽车件与通用件的关键差别：同一个功能件会装在不同车型上，采购时必须能回答
 「装什么车、是不是原厂件、质保多久」。这三项不是可选描述，是采购决策依据，
 所以做成必填并在不变量里守住。
+
+两个类型而不是一个：
+
+- ``PartDraft``：尚未入库的零部件（没有 id）。新建时 ERP 才会分配 id，
+  硬塞一个占位 id 会让「这是新件还是老件」变得含糊。**字段规则由它单独拥有。**
+- ``Part``：已入库的零部件 = id + 一整套已校验字段。它不重复写校验逻辑，
+  而是构造一个 ``PartDraft`` 拿到归一化结果再抄回来——规则只有一份。
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 
 from .enums import PartCategory
@@ -16,7 +23,7 @@ from .errors import DomainError
 from .money import MoneyInput, to_money
 from .validation import require_id, require_int, require_text
 
-__all__ = ["Part"]
+__all__ = ["Part", "PartDraft"]
 
 #: 内部编码：AP- 前缀 + 4 位以上数字
 _PART_CODE = re.compile(r"^AP-\d{4,}$")
@@ -26,10 +33,9 @@ _OEM_NUMBER = re.compile(r"^[A-Z0-9][A-Z0-9\-]{3,}$")
 
 
 @dataclass(frozen=True, slots=True)
-class Part:
-    """零部件。值对象语义：改任一字段都意味着「另一条物料」，不做原地修改。"""
+class PartDraft:
+    """未入库的零部件。字段与 Part 完全一致，只少了 id。"""
 
-    id: int
     part_code: str
     oem_number: str
     name: str
@@ -47,8 +53,6 @@ class Part:
     description: str = field(default="")
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "id", require_id("零部件 id", self.id))
-        object.__setattr__(self, "supplier_id", require_id("supplier_id", self.supplier_id))
         object.__setattr__(self, "part_code", self._check_part_code(self.part_code))
         object.__setattr__(self, "oem_number", self._check_oem_number(self.oem_number))
         object.__setattr__(self, "name", require_text("零部件名称", self.name, max_length=64))
@@ -60,10 +64,13 @@ class Part:
             self, "warranty_period", require_text("质保期", self.warranty_period, max_length=32)
         )
         object.__setattr__(
-            self, "applicable_models", self._normalize_models(self.applicable_models)
+            self,
+            "applicable_models",
+            self._normalize_models(self.applicable_models),
         )
         object.__setattr__(self, "category", PartCategory.from_erp(self.category))
         object.__setattr__(self, "description", self._normalize_description(self.description))
+        object.__setattr__(self, "supplier_id", require_id("supplier_id", self.supplier_id))
 
         purchase = to_money(self.purchase_price, field="采购价")
         if purchase <= 0:
@@ -81,7 +88,7 @@ class Part:
             require_int("库存预警值", self.stock_warning_value, minimum=0, maximum=1_000_000),
         )
 
-    # ---------- 校验helper ----------
+    # ---------- 校验 helper ----------
     @staticmethod
     def _check_part_code(value: object) -> str:
         text = require_text("内部编码", value, max_length=32).upper()
@@ -104,9 +111,7 @@ class Part:
         if isinstance(value, str):  # 单个车型允许直接传字符串
             value = (value,)
         if not isinstance(value, tuple | list):
-            raise DomainError(
-                f"适用车型必须是字符串列表，收到 {type(value).__name__}"
-            )
+            raise DomainError(f"适用车型必须是字符串列表，收到 {type(value).__name__}")
         cleaned: list[str] = []
         for index, item in enumerate(value):
             text = require_text(f"适用车型[{index}]", item, max_length=64)
@@ -123,6 +128,42 @@ class Part:
         if not isinstance(value, str):
             raise DomainError(f"描述必须是字符串，收到 {type(value).__name__}")
         return value.strip()[:1000]
+
+
+#: PartDraft 的字段名（顺序固定）。Part 用它把归一化结果抄回来，避免重复写校验。
+_DRAFT_FIELDS: tuple[str, ...] = tuple(item.name for item in fields(PartDraft))
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """已入库的零部件。值对象语义：改任一字段都意味着「另一条物料」。"""
+
+    id: int
+    part_code: str
+    oem_number: str
+    name: str
+    brand: str
+    model: str
+    applicable_models: tuple[str, ...]
+    specification: str
+    unit: str
+    purchase_price: Decimal
+    suggested_retail_price: Decimal
+    stock_warning_value: int
+    supplier_id: int
+    category: PartCategory
+    warranty_period: str
+    description: str = field(default="")
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", require_id("零部件 id", self.id))
+        draft = self.to_draft()
+        for name in _DRAFT_FIELDS:
+            object.__setattr__(self, name, getattr(draft, name))
+
+    def to_draft(self) -> PartDraft:
+        """取出除 id 之外的部分（同一套字段规则再校验一次，值已经归一化）。"""
+        return PartDraft(**{name: getattr(self, name) for name in _DRAFT_FIELDS})
 
     # ---------- 派生 ----------
     def is_below_warning(self, stock: int) -> bool:
