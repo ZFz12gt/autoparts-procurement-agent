@@ -83,7 +83,7 @@ strict = true
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]  # "." 让 evals 包能被测试导入
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = [

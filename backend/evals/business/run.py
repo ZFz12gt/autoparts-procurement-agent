@@ -1,0 +1,127 @@
+"""跑评测：``python -m evals.business.run``。
+
+两种模式：
+- **dry-run（默认）**：用脚本化的假模型重放「该调什么工具」。它验证的是评测管线本身
+  （数据集能不能跑通、打分对不对、报告会不会出），不衡量模型质量——所以报告里写明；
+- **live**：真模型（需要 DEEPSEEK_API_KEY）。结论以这个为准，报告存 results/。
+
+为什么不把评测放进 CI：模型输出有噪声，一条案例偶尔翻车不该阻断合并。评测是趋势工具，
+不是门禁——门禁交给那批确定性的测试。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from collections.abc import Sequence
+from contextlib import AsyncExitStack
+from dataclasses import asdict
+from pathlib import Path
+
+import httpx
+
+from autoparts.infrastructure.erp.client import ErpClient
+from autoparts.infrastructure.mock_erp.app import create_app as create_mock_erp
+from autoparts.mcp.deps import build_dependencies
+from autoparts.mcp.server import create_server
+
+from .dataset import CASES, EvalCase
+from .report import render
+from .scoring import CaseResult, score
+
+RESULTS = Path(__file__).with_name("results")
+
+
+async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
+    """逐个案例跑一遍。每个案例一个新的会话，避免上下文互相污染。"""
+    from langchain_core.messages import HumanMessage
+
+    from autoparts.agent.harness.config import load_harness_config
+    from autoparts.agent.harness.middlewares import build_middlewares
+    from autoparts.agent.mcp_tools import open_tools_or_empty
+    from autoparts.agent.runtime import build_agent
+    from evals.business.fakes import ScriptedModel  # 本地假模型，见 fakes.py
+
+    transport = httpx.ASGITransport(app=create_mock_erp())
+    async with httpx.AsyncClient(transport=transport, base_url="http://mock.erp") as erp:
+        server = create_server(build_dependencies(ErpClient("http://mock.erp", client=erp)))
+        async with AsyncExitStack() as stack:
+            tools = await open_tools_or_empty(stack, server)
+            results: list[CaseResult] = []
+            for case in cases:
+                model = ScriptedModel.for_case(case)
+                runtime = build_agent(
+                    tools,
+                    model=model,
+                    prompt="你是汽车零部件采购助手。",
+                    middlewares=build_middlewares(load_harness_config()),
+                )
+                started = time.perf_counter()
+                try:
+                    state = await runtime.graph.ainvoke(
+                        {"messages": [HumanMessage(case.question)]}
+                    )
+                    answer = _final_text(state["messages"])
+                    error = None
+                    interrupted = bool(state.get("__interrupt__"))
+                except Exception as exc:  # 评测是边界：一条案例崩了不能中断整轮
+                    answer, error, interrupted = "", f"{type(exc).__name__}: {exc}", False
+                elapsed = int((time.perf_counter() - started) * 1000)
+                results.append(
+                    score(
+                        case,
+                        tools=model.called_tools,
+                        answer=answer,
+                        duration_ms=elapsed,
+                        error=error,
+                        interrupted=interrupted,
+                    )
+                )
+            return results
+
+
+def _final_text(messages: Sequence[object]) -> str:
+    for message in reversed(messages):
+        if isinstance(message, object) and type(message).__name__ == "AIMessage":
+            content = getattr(message, "content", "")
+            return content if isinstance(content, str) else str(content)
+    return ""
+
+
+def save(results: Sequence[CaseResult], *, mode: str) -> Path:
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = RESULTS / f"{mode}-{stamp}.json"
+    target.write_text(
+        json.dumps(
+            {"mode": mode, "results": [asdict(item) for item in results]},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return target
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="跑业务评测集")
+    parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
+    parser.add_argument("--save", action="store_true", help="把结果写到 results/")
+    args = parser.parse_args(argv)
+
+    if args.mode == "live":
+        print("live 模式需要真模型，请配置 DEEPSEEK_API_KEY 后自行接入 run_live()")
+        return 2
+
+    results = asyncio.run(run())
+    print(render(results, mode=args.mode))
+    if args.save:
+        print(f"\n结果已写入 {save(results, mode=args.mode)}")
+    return 0 if all(item.passed for item in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
