@@ -19,6 +19,7 @@ from langchain_core.tools import BaseTool
 from ..agent.artifacts import ArtifactStore
 from ..agent.harness.config import HarnessConfig
 from ..agent.harness.review_gate import ReviewGate
+from ..agent.harness.router import Classifier
 from ..agent.memory import MemoryStore
 from ..agent.runtime import AgentRuntime
 from ..agent.skills import Skill
@@ -43,6 +44,8 @@ class AppContext:
     traces: TraceStore
     skills: tuple[Skill, ...] = ()
     reviewer: ReviewGate | None = None
+    #: 混合路由的分类器；None 表示只用本地规则
+    classifier: Classifier | None = None
 
     @property
     def tools_ready(self) -> bool:

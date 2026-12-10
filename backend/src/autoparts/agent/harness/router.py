@@ -16,11 +16,35 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .config import HarnessConfig, TaskType
 
-__all__ = ["RouteDecision", "detect_task_type", "route", "should_review"]
+#: 分类器的输入。只给任务类型名和一句话，不给完整历史：这一步要便宜。
+CLASSIFY_PROMPT = """判断这句采购咨询属于哪一类，只回答一个词：
+order（下单/改单/状态变更）、analysis（分析/对比/统计/趋势）、inventory（库存/出入库）、
+supplier（供应商）、default（其它，包括闲聊与概念问题）。
+
+问题：{question}
+
+只输出类型名。"""
+
+#: 分类器签名：给提示词，返回模型输出。
+Classifier = Callable[[str], Awaitable[str]]
+
+__all__ = [
+    "CLASSIFY_PROMPT",
+    "Classifier",
+    "RouteDecision",
+    "classify",
+    "detect_task_type",
+    "route",
+    "route_async",
+    "should_review",
+]
 
 #: 同分时的优先级。写操作最危险，所以排前面；analysis 次之（结论容易被信以为真）。
 _PRIORITY: tuple[TaskType, ...] = (
@@ -78,6 +102,64 @@ def route(message: str, config: HarnessConfig) -> RouteDecision:
         should_review=review,
         matched_keywords=hits,
         reason=_reason(task_type, hits, review, config),
+    )
+
+
+async def classify(
+    message: str, classifier: Classifier, *, deadline: float = 8.0
+) -> TaskType | None:
+    """让模型判一次任务类型。判不出来（超时、格式不对、说了 uncertain）返回 None。
+
+    为什么 ``None`` 表示「拿不准」而不是默认成某一类：拿不准时上层会保守地**进入评审**，
+    这类代价是「多一次 grader」，而猜错的代价是「写操作没过审」。
+    """
+    try:
+        raw = await asyncio.wait_for(
+            classifier(CLASSIFY_PROMPT.format(question=message)), deadline
+        )
+    except (TimeoutError, asyncio.CancelledError):
+        return None
+    word = re.sub(r"[^a-z]", "", raw.strip().lower()[:20])
+    for task_type in TaskType:
+        if word.startswith(task_type.value):
+            return task_type
+    return None
+
+
+async def route_async(
+    message: str,
+    config: HarnessConfig,
+    classifier: Classifier | None = None,
+) -> RouteDecision:
+    """规则先判，拿不准再问模型（strategy=hybrid 且给了 classifier 时）。
+
+    规则确定的情况**不问模型**：命中关键词说明意图明确，再花一次调用只是多一份延迟。
+    只有「没命中任何关键词、但问题又不短」——也就是真的含糊——才值得问。
+    """
+    decision = route(message, config)
+    if config.review.strategy != "hybrid" or classifier is None:
+        return decision
+    if config.review.mode != "auto":
+        # always / never 是明确指令：分类结果也不可能改变结论，那这次调用纯属浪费
+        return decision
+    if decision.task_type is not TaskType.DEFAULT:
+        return decision
+    if len(message.strip()) < config.review.min_length:
+        return decision
+
+    guessed = await classify(message, classifier, deadline=config.review.timeout_seconds)
+    if guessed is None:
+        return RouteDecision(
+            task_type=TaskType.DEFAULT,
+            should_review=True,
+            matched_keywords=(),
+            reason="模型也判不准，保守进入评审",
+        )
+    return RouteDecision(
+        task_type=guessed,
+        should_review=should_review(guessed, message, config) or guessed in _ALWAYS_REVIEWED,
+        matched_keywords=(),
+        reason=f"规则未命中，模型判为 {guessed.value}",
     )
 
 

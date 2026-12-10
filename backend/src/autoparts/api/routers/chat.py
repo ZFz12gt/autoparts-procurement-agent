@@ -32,7 +32,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from ...agent.harness.limits import escalate
-from ...agent.harness.router import route
+from ...agent.harness.router import route_async
 from ...agent.harness.tool_errors import track_failures
 from ...agent.tracing import TraceRecorder
 from ...shared.errors import AppError, BusinessError, InfrastructureError
@@ -147,7 +147,7 @@ async def _turn(
     history: list[Any],
 ) -> AsyncIterator[str]:
     yield start_event(session_id)
-    decision = route(message, context.harness)
+    decision = await route_async(message, context.harness, context.classifier)
     messages: list[Any] = [*history, HumanMessage(message)]
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=message)

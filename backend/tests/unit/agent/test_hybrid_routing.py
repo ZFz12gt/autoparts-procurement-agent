@@ -1,0 +1,125 @@
+"""混合路由：规则先判，拿不准才问模型。
+
+旧的 test_hybrid_review.py 有 15 条用例守着这套逻辑。这里保留同样的几条底线：
+确定的意图不花模型调用、模型判不准时保守进评审、超时不算失败。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from autoparts.agent.harness.config import (
+    DEFAULT_CONFIG,
+    HarnessConfig,
+    ReviewPolicy,
+    TaskType,
+)
+from autoparts.agent.harness.router import classify, route, route_async
+
+
+def config(**review: object) -> HarnessConfig:
+    from dataclasses import replace
+
+    return replace(DEFAULT_CONFIG, review=replace(ReviewPolicy(), **review))  # type: ignore[arg-type]
+
+
+def answering(word: str, calls: list[str] | None = None) -> object:
+    async def _classify(prompt: str) -> str:
+        if calls is not None:
+            calls.append(prompt)
+        return word
+
+    return _classify
+
+
+LONG_AMBIGUOUS = "这个件还能撑多久" * 8  # 没关键词、但超过 min_length（50）
+
+
+def test_rules_still_decide_when_keywords_hit() -> None:
+    calls: list[str] = []
+
+    decision = asyncio.run(
+        route_async("帮我下个采购单", config(strategy="hybrid"), answering("analysis", calls))
+    )
+
+    assert decision.task_type is TaskType.ORDER
+    assert calls == []  # 意图明确就不花这次调用
+    assert "命中" in decision.reason
+
+
+def test_short_question_does_not_call_the_model() -> None:
+    calls: list[str] = []
+
+    asyncio.run(route_async("库存够吗", config(strategy="hybrid"), answering("x", calls)))
+
+    assert calls == []
+
+
+def test_ambiguous_long_question_is_classified_by_the_model() -> None:
+    decision = asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(strategy="hybrid"), answering("analysis"))
+    )
+
+    assert decision.task_type is TaskType.ANALYSIS
+    assert decision.should_review is True  # analysis 必审
+    assert "模型判为" in decision.reason
+
+
+def test_model_uncertainty_falls_back_to_review() -> None:
+    """判不准时宁可多评审一次：猜错的代价是写操作没过审。"""
+    decision = asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(strategy="hybrid"), answering("uncertain"))
+    )
+
+    assert decision.task_type is TaskType.DEFAULT
+    assert decision.should_review is True
+    assert "保守" in decision.reason
+
+
+def test_rules_strategy_never_calls_the_model() -> None:
+    calls: list[str] = []
+
+    decision = asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(strategy="rules"), answering("analysis", calls))
+    )
+
+    assert calls == []
+    assert decision.task_type is TaskType.DEFAULT
+
+
+def test_classifier_timeout_is_treated_as_uncertain() -> None:
+    async def slow(_prompt: str) -> str:
+        await asyncio.sleep(5)
+        return "analysis"
+
+    assert asyncio.run(classify("问题", slow, deadline=0.05)) is None
+
+
+def test_classifier_garbage_output_is_uncertain() -> None:
+    assert asyncio.run(classify("问题", answering("我觉得像是分析类"))) is None
+    assert asyncio.run(classify("问题", answering(""))) is None
+
+
+def test_classifier_accepts_prefix_shapes() -> None:
+    """模型常回「analysis。」或「ANALYSIS」：去掉标点、忽略大小写再匹配。"""
+    for raw in ("analysis", "Analysis.", "ANALYSIS\n"):
+        assert asyncio.run(classify("问题", answering(raw))) is TaskType.ANALYSIS
+
+
+def test_no_classifier_keeps_pure_rules() -> None:
+    decision = asyncio.run(route_async(LONG_AMBIGUOUS, config(strategy="hybrid"), None))
+
+    assert decision == route(LONG_AMBIGUOUS, config(strategy="hybrid"))
+
+
+@pytest.mark.parametrize("mode", ["always", "never"])
+def test_explicit_modes_ignore_the_classifier(mode: str) -> None:
+    calls: list[str] = []
+
+    asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(mode=mode, strategy="hybrid"), answering("x", calls))
+    )
+
+    assert calls == []  # 「永远评审 / 不评审」是明确指令，问模型没有意义

@@ -29,6 +29,7 @@ from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
+from ..agent.harness.router import Classifier
 from ..agent.harness.todos import todo_tool
 from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
@@ -113,6 +114,24 @@ def _make_reviewer(harness: HarnessConfig, settings: Settings) -> ReviewGate:
         except ConfigError as exc:
             logger.warning("评审模型不可用，评审退化为规则档：%s", exc.message)
     return ReviewGate(harness, grader=grader)
+
+
+def _make_classifier(harness: HarnessConfig, settings: Settings) -> Classifier | None:
+    """混合路由的分类器。没有模型就返回 None——路由退回纯规则，不影响启动。"""
+    if harness.review.strategy != "hybrid":
+        return None
+    try:
+        model = get_thinking_model(settings)
+    except ConfigError as exc:
+        logger.warning("分类模型不可用，路由退回纯规则：%s", exc.message)
+        return None
+
+    async def _classify(prompt: str) -> str:
+        result = await model.ainvoke(prompt)
+        content = getattr(result, "content", result)
+        return content if isinstance(content, str) else str(content)
+
+    return _classify
 
 
 def create_app(
@@ -219,6 +238,7 @@ def create_app(
                 ),
                 skills=skills,
                 reviewer=_make_reviewer(harness, resolved),
+                classifier=_make_classifier(harness, resolved),
             )
             logger.info(
                 "ready: tools=%s harness=%s skills=%s storage=%s degraded=%s",
