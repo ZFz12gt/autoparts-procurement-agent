@@ -11,6 +11,7 @@
 | token | 模型吐字 | text |
 | tool_start | 开始调工具 | name, arguments |
 | tool_end | 工具返回 | name, ok, preview |
+| phase | 阶段变化 | phase, label |
 | done | 正常结束 | sessionId, answer, toolCalls |
 | error | 流中断 | code, errorType, message, hint |
 
@@ -29,6 +30,7 @@ __all__ = [
     "done_event",
     "encode",
     "error_event",
+    "phase_event",
     "start_event",
     "token_event",
     "tool_end_event",
@@ -47,6 +49,11 @@ def encode(event_name: str, data: dict[str, Any]) -> str:
 
 def start_event(session_id: str) -> str:
     return encode("start", {"sessionId": session_id})
+
+
+def phase_event(phase: str, label: str) -> str:
+    """阶段变化。前端据此画进度条：四段里点亮当前这一段。"""
+    return encode("phase", {"phase": phase, "label": label})
 
 
 def token_event(text: str) -> str:

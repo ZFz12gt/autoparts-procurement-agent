@@ -54,7 +54,7 @@
 
 ## Phase 4 · Harness 四阶段与评审
 
-- [ ] **C27** `feat(agent): 四阶段状态机`
+- [x] **C27** `feat(agent): 四阶段状态机`
 - [ ] **C28** `feat(agent): 声明式 Harness 配置加载`
 - [ ] **C29** `feat(agent): 任务类型路由`
 - [ ] **C30** `feat(agent): Rubric 评审中间件`

@@ -13,6 +13,7 @@ from autoparts.api.sse import (
     done_event,
     encode,
     error_event,
+    phase_event,
     start_event,
     token_event,
     tool_end_event,
@@ -108,3 +109,11 @@ def test_tool_end_tolerates_json_that_is_not_an_object() -> None:
 
     assert data["ok"] is True
     assert data["errorType"] is None
+
+
+def test_phase_event_carries_value_and_label() -> None:
+    """前端按 phase 值选样式、按 label 显示文案：两个都要有。"""
+    name, data = parse(phase_event("executing", "执行中"))
+
+    assert name == "phase"
+    assert data == {"phase": "executing", "label": "执行中"}
