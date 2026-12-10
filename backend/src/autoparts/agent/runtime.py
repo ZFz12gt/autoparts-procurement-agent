@@ -21,6 +21,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from ..shared.errors import BusinessError
@@ -44,6 +45,7 @@ def build_agent(
     model: BaseChatModel | None = None,
     prompt: str | None = None,
     middlewares: Sequence[AgentMiddleware] = (),
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> AgentRuntime:
     """装配 Agent。模型/提示词/中间件都可注入（测试用），默认取配置与 prompts/main.md。"""
     resolved = model or get_tool_model()
@@ -52,6 +54,7 @@ def build_agent(
         list(tools),
         system_prompt=prompt if prompt is not None else load_prompt(),
         middleware=list(middlewares),
+        checkpointer=checkpointer,
         name="autoparts-agent",
     )
     return AgentRuntime(graph=graph, tools=tuple(tools))
