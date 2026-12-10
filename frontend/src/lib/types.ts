@@ -1,0 +1,110 @@
+/**
+ * 与后端 SSE 契约一一对应的类型。
+ *
+ * 这份文件是前端的「合同」：后端改事件名、改字段，先改这里，别处编译不过就都露出来了。
+ * 所以宁可啰嗦，也不要用 `any` 吞掉未知字段——契约漂移最典型的表现就是界面上少一行字，
+ * 没有任何报错。
+ */
+
+/** 后端四阶段（planning / executing / reviewing / result）。 */
+export type Phase = "planning" | "executing" | "reviewing" | "result";
+
+export type ReviewVerdict = "pass" | "revise" | "timeout";
+
+export type ChatEvent =
+  | { type: "start"; sessionId: string }
+  | { type: "token"; text: string }
+  | { type: "tool_start"; name: string; args: unknown }
+  | { type: "tool_end"; name: string; ok: boolean; preview: string }
+  | { type: "phase"; phase: Phase; label: string }
+  | { type: "review"; verdict: ReviewVerdict; reason: string; attempt: number }
+  | {
+      type: "approval";
+      approvalId: string;
+      tool: string;
+      args: unknown;
+      reason: string;
+    }
+  | { type: "done"; sessionId: string; answer: string; toolCalls: number }
+  | { type: "error"; message: string; hint?: string; errorType?: string };
+
+/** 一帧原始事件：`event: <名字>` + 一行 JSON。 */
+export interface RawFrame {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+const PHASES: readonly Phase[] = ["planning", "executing", "reviewing", "result"];
+const VERDICTS: readonly ReviewVerdict[] = ["pass", "revise", "timeout"];
+
+function str(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function num(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * 把原始帧翻译成有类型的事件。
+ *
+ * 认不出的事件返回 `null` 而不是抛错：后端将来加一个前端还不知道的事件，
+ * 界面应该照常工作，而不是整条流炸掉。
+ */
+export function toChatEvent(frame: RawFrame): ChatEvent | null {
+  const { data } = frame;
+  switch (frame.event) {
+    case "start":
+      return { type: "start", sessionId: str(data.sessionId) };
+    case "token":
+      return { type: "token", text: str(data.text) };
+    case "tool_start":
+      return { type: "tool_start", name: str(data.name), args: data.arguments };
+    case "tool_end":
+      return {
+        type: "tool_end",
+        name: str(data.name),
+        ok: data.ok === true,
+        preview: str(data.preview),
+      };
+    case "phase": {
+      const phase = str(data.phase) as Phase;
+      if (!PHASES.includes(phase)) return null;
+      return { type: "phase", phase, label: str(data.label, phase) };
+    }
+    case "review": {
+      const verdict = str(data.verdict) as ReviewVerdict;
+      if (!VERDICTS.includes(verdict)) return null;
+      return {
+        type: "review",
+        verdict,
+        reason: str(data.reason),
+        attempt: num(data.attempt, 1),
+      };
+    }
+    case "approval":
+      return {
+        type: "approval",
+        approvalId: str(data.approvalId),
+        tool: str(data.tool),
+        args: data.arguments,
+        reason: str(data.reason),
+      };
+    case "done":
+      return {
+        type: "done",
+        sessionId: str(data.sessionId),
+        answer: str(data.answer),
+        toolCalls: num(data.toolCalls),
+      };
+    case "error":
+      return {
+        type: "error",
+        message: str(data.message, "未知错误"),
+        hint: typeof data.hint === "string" ? data.hint : undefined,
+        errorType: typeof data.errorType === "string" ? data.errorType : undefined,
+      };
+    default:
+      return null;
+  }
+}
