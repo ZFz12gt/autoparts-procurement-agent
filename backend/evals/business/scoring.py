@@ -21,6 +21,8 @@ class CaseResult:
     error: str | None = None
     #: 是否停在中途等人工审批（写操作的正常终点）
     interrupted: bool = False
+    #: 期望调用的工具（组件指标要算「多调了几个」，光看缺什么不够）
+    expected: list[str] = field(default_factory=list)
     missing_tools: list[str] = field(default_factory=list)
     missing_terms: list[str] = field(default_factory=list)
 
@@ -58,6 +60,7 @@ def score(
         duration_ms=duration_ms,
         error=error,
         interrupted=interrupted,
+        expected=list(case.expect_tools),
         missing_tools=missing_tools,
         missing_terms=missing_terms,
     )

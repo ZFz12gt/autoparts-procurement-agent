@@ -1,6 +1,6 @@
 """把结果渲染成 Markdown 报告。
 
-报告是给人看的，所以顺序按「先结论、再细节」：通过率 → 未通过清单 → 逐条耗时。
+报告是给人看的，所以顺序按「先结论、再细节」：通过率 → 组件指标 → 逐条结果 → 未通过清单。
 不放聚合图表：7 条案例画饼图只会让人觉得在凑页数。
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from .metrics import component_metrics
 from .scoring import CaseResult
 
 MODE_NOTE = {
@@ -17,16 +18,16 @@ MODE_NOTE = {
 
 
 def render(results: Sequence[CaseResult], *, mode: str = "dry-run") -> str:
-    total = len(results)
-    passed = sum(1 for item in results if item.passed)
-    rate = 0.0 if total == 0 else passed / total
+    metrics = component_metrics(results)
     lines = [
         "# 业务评测报告",
         "",
         f"> {MODE_NOTE.get(mode, mode)}",
         "",
-        f"- 通过：{passed}/{total}（{rate:.0%}）",
-        f"- 平均耗时：{_average(results)} ms",
+        f"- 通过：{metrics.passed}/{metrics.cases}（{metrics.pass_rate:.0%}）",
+        f"- 平均耗时：{metrics.avg_duration_ms:.0f} ms",
+        f"- 工具精确率 {metrics.tool_precision:.0%} / 召回率 {metrics.tool_recall:.0%}"
+        f"（平均每例调 {metrics.avg_tools:.1f} 个）",
         "",
         "| 案例 | 工具命中 | 关键词 | 耗时 | 结果 |",
         "| --- | --- | --- | --- | --- |",
@@ -57,9 +58,3 @@ def render(results: Sequence[CaseResult], *, mode: str = "dry-run") -> str:
             lines.append(f"- 实际工具：{'、'.join(item.tools) or '（没有调工具）'}")
             lines.append(f"- 回答：{item.answer[:200] or '（空）'}")
     return "\n".join(lines) + "\n"
-
-
-def _average(results: Sequence[CaseResult]) -> int:
-    if not results:
-        return 0
-    return sum(item.duration_ms for item in results) // len(results)

@@ -11,6 +11,7 @@ import json
 
 import pytest
 from evals.business.dataset import CASES, EvalCase
+from evals.business.metrics import component_metrics
 from evals.business.report import render
 from evals.business.run import run, save
 from evals.business.scoring import score
@@ -94,3 +95,49 @@ def test_results_are_saved_as_json(tmp_path: object, monkeypatch: pytest.MonkeyP
     assert payload["mode"] == "dry-run"
     assert payload["results"][0]["case_id"] == "x"
     target.unlink()
+
+
+# ---------------------------------------------------------------- 组件指标
+
+
+def test_component_metrics_split_the_failure() -> None:
+    """通过率只说「有没有变差」；组件指标才说「差在哪」。"""
+    results = [
+        score(CASES[0], tools=list(CASES[0].expect_tools), answer=" ".join(CASES[0].must_mention),
+              duration_ms=100),
+        score(CASES[1], tools=["order_create", "part_query"], answer="无关", duration_ms=300),
+    ]
+
+    metrics = component_metrics(results)
+
+    assert metrics.pass_rate == 0.5
+    assert 0 < metrics.tool_precision < 1  # 多调了无关工具
+    assert 0 < metrics.tool_recall < 1  # 也漏了期望的工具
+    assert metrics.avg_tools == 1.5
+
+
+def test_component_metrics_are_perfect_without_noise() -> None:
+    case = CASES[0]
+    result = score(
+        case, tools=list(case.expect_tools), answer=" ".join(case.must_mention), duration_ms=1
+    )
+
+    metrics = component_metrics([result])
+
+    assert metrics.tool_precision == 1.0
+    assert metrics.tool_recall == 1.0
+
+
+def test_component_metrics_of_an_empty_run_do_not_crash() -> None:
+    """没跑任何案例也要能出报告（CI 里空了不该报错）。"""
+    metrics = component_metrics([])
+
+    assert metrics.cases == 0
+    assert metrics.pass_rate == 0.0
+
+
+def test_report_includes_the_component_line() -> None:
+    text = render([score(CASES[0], tools=[], answer="", duration_ms=5)], mode="dry-run")
+
+    assert "工具精确率" in text
+    assert "召回率" in text
