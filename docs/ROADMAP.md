@@ -65,7 +65,7 @@
 - [x] **C32** `feat(agent): 审批白名单与中断触发`
 - [x] **C33** `feat(agent): 中断恢复接口`
 - [x] **C34** `feat(agent): 缺字段补全表单工具`
-- [ ] **C35** `test(agent): 审批覆盖度审计`
+- [x] **C35** `test(agent): 审批覆盖度审计`
 
 ## Phase 6 · 前端
 

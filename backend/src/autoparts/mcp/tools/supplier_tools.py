@@ -87,6 +87,7 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
 
         新建的供应商一律先处于合作中，状态变更用 supplier_set_status。
         信用等级与件等级直接影响后续能不能下单，请按实际资料填写，不要猜。
+        写操作，会进入人工审批。
         """
         with as_param("新建供应商参数不合法"):
             draft = SupplierDraft(
