@@ -13,6 +13,7 @@ monkeypatch 全局变量——那是测试污染的老来源。
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import cast
@@ -36,7 +37,8 @@ from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
-from ..agent.sandbox import DockerSandbox, sandbox_tool
+from ..agent.sandbox import DockerSandbox, Runner, _run_process, sandbox_tool
+from ..agent.sandbox_pool import SandboxPool
 from ..agent.skills import index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
@@ -63,17 +65,35 @@ def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
 logger = get_logger(__name__)
 
 
-def _skill_runner(settings: Settings) -> Callable[[str], Awaitable[tuple[int, str]]] | None:
-    """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。"""
+def _sandbox_executor(
+    settings: Settings, *, runner: Runner = _run_process
+) -> DockerSandbox | SandboxPool | None:
+    """沙箱执行器。没开启就返回 None——不开启时连对象都不该存在。"""
     if not settings.sandbox_enabled:
         return None
-
-    sandbox = DockerSandbox(
-        image=settings.sandbox_image, timeout=settings.sandbox_timeout_seconds
+    if settings.sandbox_pool_size > 0:
+        return SandboxPool(
+            image=settings.sandbox_image,
+            timeout=settings.sandbox_timeout_seconds,
+            runner=runner,
+            size=settings.sandbox_pool_size,
+        )
+    return DockerSandbox(
+        image=settings.sandbox_image,
+        timeout=settings.sandbox_timeout_seconds,
+        runner=runner,
     )
 
+
+def _skill_runner(
+    settings: Settings, executor: DockerSandbox | SandboxPool | None
+) -> Callable[[str], Awaitable[tuple[int, str]]] | None:
+    """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。"""
+    if not settings.sandbox_enabled or executor is None:
+        return None
+
     async def _run(command: str) -> tuple[int, str]:
-        result = await sandbox.run(command)
+        result = await executor.run(command)
         return result.exit_code, f"{result.stdout}{result.stderr}".strip()
 
     return _run
@@ -193,19 +213,18 @@ def create_app(
             if resolved.web_tools_enabled:
                 # 默认关闭：外部网络是新的故障源与合规面，要用就显式打开
                 extras.extend(web_tools())
+            # 沙箱执行器只建一个：run_python 与 run_skill 共用一个（预热池才有意义）
+            sandbox = _sandbox_executor(resolved)
             if skills:
                 # run_skill 只在开了沙箱时注册：在宿主上跑技能脚本等于把 shell 交给模型
-                extras.extend(skill_tools(skills, runner=_skill_runner(resolved)))
-            if resolved.sandbox_enabled:
+                extras.extend(skill_tools(skills, runner=_skill_runner(resolved, sandbox)))
+            if sandbox is not None:
                 # 默认关闭的能力：开启后模型才能跑代码做精确计算
-                extras.append(
-                    sandbox_tool(
-                        DockerSandbox(
-                            image=resolved.sandbox_image,
-                            timeout=resolved.sandbox_timeout_seconds,
-                        )
-                    )
-                )
+                extras.append(sandbox_tool(sandbox))
+                if isinstance(sandbox, SandboxPool):
+                    # 预热是后台动作：起不来只打日志，不能拖住启动
+                    app.state.warmup = asyncio.create_task(sandbox.warm())
+                    stack.push_async_callback(sandbox.close)
             if tools:
                 extras.append(
                     build_delegate_tool(

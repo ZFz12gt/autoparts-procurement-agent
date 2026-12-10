@@ -1,0 +1,221 @@
+"""预热池：把「起容器」的固定开销挪出用户等待。
+
+一段 `print(2**10)` 在裸 `docker run` 上要 0.4–0.8 秒，其中绝大多数花在创建容器上，
+真正算数只用几毫秒。用户盯着一个「正在计算」的卡片等半秒，产品上就是「这系统有点卡」。
+
+做法：预先跑起 N 个**空转容器**（`sleep`），每次执行只 `docker exec -i python -`，
+把代码从标准输入喂进去。同样是进程级隔离、同样一套 LOCKDOWN_ARGS——区别只在于
+容器是复用的。这样省掉的只有容器创建，Python 解释器仍然是每次新起（必须如此：
+复用解释器等于让上一次的变量、模块状态漏到下一次）。
+
+五个状态，什么时候死写得明明白白：
+
+```
+created ──start──> ready ──acquire──> busy ──ok──────> ready（用完次数则销毁）
+                     ^                  │
+                     └──────────────────┴──timeout/error──> broken ──> 销毁并补一个新的
+```
+
+**超时就销毁**，不复用：被杀掉的 exec 可能在容器里留下半死进程或占着临时文件，
+「看起来还能用」的容器是最难查的那类问题。宁可多花 0.5 秒重启一个干净的。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from ..shared.errors import BusinessError, InfrastructureError
+from ..shared.log import get_logger
+from .sandbox import LOCKDOWN_ARGS, SandboxResult, check_code
+from .sandbox import Runner as Runner
+
+__all__ = ["ContainerState", "PooledContainer", "SandboxPool"]
+
+logger = get_logger(__name__)
+
+#: 池子默认多大。每个容器 0.5 核 256M，两个已经够覆盖「偶尔算一次」的用量。
+DEFAULT_POOL_SIZE = 2
+
+#: 一个容器最多接多少次活。复用太多次会攒下临时文件和僵尸子进程；
+#: 换一个新的只要 0.5 秒，不值得为省这 0.5 秒去赌。
+DEFAULT_MAX_USES = 20
+
+#: 空转容器活多久（秒）。比一次会话长、比一天短：进程挂了也不会留一堆尸体。
+IDLE_SECONDS = 3600
+
+
+class ContainerState(StrEnum):
+    CREATED = "created"
+    READY = "ready"
+    BUSY = "busy"
+    BROKEN = "broken"
+    CLOSED = "closed"
+
+
+@dataclass
+class PooledContainer:
+    name: str
+    state: ContainerState = ContainerState.CREATED
+    uses: int = 0
+    #: 仅供测试观测：最近一次失败原因
+    last_error: str = field(default="")
+
+    @property
+    def usable(self) -> bool:
+        return self.state is ContainerState.READY
+
+
+class SandboxPool:
+    """预热容器池。接口与 ``DockerSandbox`` 一致（``run(code)``），可以互换。"""
+
+    def __init__(
+        self,
+        *,
+        image: str = "python:3.13-slim",
+        timeout: float = 5.0,
+        runner: Runner,
+        size: int = DEFAULT_POOL_SIZE,
+        max_uses: int = DEFAULT_MAX_USES,
+        name_prefix: str = "autoparts-sandbox",
+    ) -> None:
+        self._image = image
+        self._timeout = timeout
+        self._runner = runner
+        self._size = max(size, 1)
+        self._max_uses = max(max_uses, 1)
+        self._prefix = name_prefix
+        self._containers: list[PooledContainer] = []
+        self._slots = asyncio.Semaphore(self._size)
+        self._counter = 0
+        self._closed = False
+
+    # ------------------------------------------------------------ 观测
+
+    def snapshot(self) -> list[PooledContainer]:
+        """当前池子的状态。给测试和排障用，不参与调度。"""
+        return list(self._containers)
+
+    @property
+    def idle(self) -> int:
+        return sum(1 for container in self._containers if container.usable)
+
+    # ------------------------------------------------------------ 生命周期
+
+    async def warm(self) -> None:
+        """预起容器。应用启动时调；起不来只记日志，不影响主流程。"""
+        for _ in range(self._size):
+            try:
+                await self._start(claim=False)
+            except (InfrastructureError, BusinessError) as exc:
+                logger.warning("预热沙箱容器失败：%s", exc.message)
+            except OSError as exc:
+                logger.warning("预热沙箱容器失败：%s", exc)
+
+    async def close(self) -> None:
+        """销毁全部容器。进程退出、容器重启前调用。"""
+        self._closed = True
+        for container in self._containers:
+            await self._destroy(container)
+        self._containers.clear()
+
+    # ------------------------------------------------------------ 执行
+
+    async def run(self, code: str) -> SandboxResult:
+        checked = check_code(code)
+        async with self._slots:
+            container = await self._take()
+            return await self._exec(container, checked)
+
+    async def _take(self) -> PooledContainer:
+        for container in self._containers:
+            if container.usable:
+                container.state = ContainerState.BUSY
+                return container
+        return await self._start(claim=True)
+
+    async def _start(self, *, claim: bool) -> PooledContainer:
+        if self._closed:
+            raise InfrastructureError(
+                "沙箱池已关闭", hint="这是服务停止中的状态；重启服务后再试"
+            )
+        self._counter += 1
+        container = PooledContainer(name=f"{self._prefix}-{self._counter}")
+        # 先登记再启动：启动失败时它还在列表里，能被 _reap 清掉，不会漏一个容器
+        self._containers.append(container)
+        argv = [
+            "docker", "run", "--detach", "--rm", "--name", container.name,
+            *LOCKDOWN_ARGS, self._image, "sleep", str(IDLE_SECONDS),
+        ]
+        try:
+            code_, out, err = await self._runner(argv, "", self._timeout * 2)
+        except FileNotFoundError as exc:
+            container.state = ContainerState.BROKEN
+            self._containers.remove(container)
+            raise InfrastructureError(
+                "沙箱不可用：本机没有 docker",
+                hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，"
+                "并说明无法精确计算",
+            ) from exc
+        if code_ != 0:
+            container.state = ContainerState.BROKEN
+            container.last_error = (err or out).strip()[:300]
+            self._containers.remove(container)
+            raise InfrastructureError(
+                f"沙箱容器启动失败（退出码 {code_}）",
+                hint=f"看 docker 输出：{container.last_error or '（无输出）'}",
+            )
+        # 预热出来的容器留在 READY 等下一个调用；临时起的那种由调用方直接拿去用
+        container.state = ContainerState.BUSY if claim else ContainerState.READY
+        return container
+
+    async def _exec(self, container: PooledContainer, code: str) -> SandboxResult:
+        argv = ["docker", "exec", "--interactive", container.name, "python", "-"]
+        try:
+            exit_code, out, err = await self._runner(argv, code, self._timeout)
+        except TimeoutError as exc:
+            await self._reap(container, "超时")
+            raise BusinessError(
+                f"沙箱执行超时（{self._timeout} 秒）",
+                hint="检查是否写了死循环；换个更小的计算范围再试",
+            ) from exc
+        except FileNotFoundError as exc:
+            await self._reap(container, "docker 消失")
+            raise InfrastructureError(
+                "沙箱不可用：本机没有 docker",
+                hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，"
+                "并说明无法精确计算",
+            ) from exc
+        except OSError as exc:  # 容器在两次 exec 之间死掉
+            await self._reap(container, str(exc))
+            raise InfrastructureError(
+                "沙箱容器已失效", hint="再调一次会重新起一个容器；连续失败就说明 docker 出了问题"
+            ) from exc
+
+        container.uses += 1
+        if container.uses >= self._max_uses:
+            await self._reap(container, "达到复用上限")
+        else:
+            container.state = ContainerState.READY
+        return SandboxResult(exit_code=exit_code, stdout=out, stderr=err)
+
+    # ------------------------------------------------------------ 回收
+
+    async def _reap(self, container: PooledContainer, reason: str) -> None:
+        container.state = ContainerState.BROKEN
+        container.last_error = reason
+        logger.info("回收沙箱容器 %s：%s", container.name, reason)
+        await self._destroy(container)
+        if container in self._containers:
+            self._containers.remove(container)
+
+    async def _destroy(self, container: PooledContainer) -> None:
+        try:
+            await self._runner(["docker", "rm", "--force", container.name], "", self._timeout)
+        except (FileNotFoundError, TimeoutError, OSError) as exc:
+            # 清不掉不该掩盖真正的错误：容器有 IDLE_SECONDS 上限，自己也会退出
+            logger.warning("删除沙箱容器 %s 失败：%s", container.name, exc)
+        finally:
+            if container.state is not ContainerState.CLOSED:
+                container.state = ContainerState.CLOSED

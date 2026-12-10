@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False
     sandbox_image: str = "python:3.13-slim"
     sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    #: 预热容器数。0 = 每次新起一个容器（慢但简单）；>0 则复用空转容器
+    sandbox_pool_size: int = Field(default=0, ge=0, le=8)
 
     # ---------- 联网工具 ----------
     #: 默认关闭：外部请求是新的故障源与合规面（内网出口、数据外发）。
@@ -159,6 +161,7 @@ class Settings(BaseSettings):
             "mongo_db": self.mongo_db if self.mongo_uri else None,
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,
+            "sandbox_pool_size": self.sandbox_pool_size,
             "web_tools_enabled": self.web_tools_enabled,
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,

@@ -23,6 +23,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from langchain_core.tools import BaseTool, tool
 
@@ -31,6 +32,8 @@ from ..shared.log import get_logger
 
 __all__ = [
     "FORBIDDEN_PATTERNS",
+    "LOCKDOWN_ARGS",
+    "CodeRunner",
     "DockerSandbox",
     "SandboxResult",
     "check_code",
@@ -94,6 +97,25 @@ def check_code(code: str) -> str:
     return cleaned
 
 
+#: 容器的安全参数。预热池与一次性容器共用同一份——两处各写一份，早晚会漂移，
+#: 而漂移的那一份就是洞。
+LOCKDOWN_ARGS: tuple[str, ...] = (
+    "--network", "none",  # 不给网络：算账不需要联网
+    "--memory", "256m",
+    "--pids-limit", "64",  # 防 fork 炸弹
+    "--read-only",  # 根文件系统只读，写不出文件
+    "--tmpfs", "/tmp:size=16m",  # noqa: S108 - 容器内的 /tmp，且限了大小
+    "--cpus", "0.5",
+    "--cap-drop", "ALL",  # 一个 capability 都不给：算账用不到任何特权
+    "--security-opt", "no-new-privileges",  # 不给 setuid 提权的机会
+)
+
+class CodeRunner(Protocol):
+    """能跑代码的东西。一次性容器和预热池都满足它，工具层不必知道是哪一个。"""
+
+    async def run(self, code: str) -> SandboxResult: ...
+
+
 #: 执行器签名：(命令, 标准输入, 超时秒) → (退出码, stdout, stderr)。
 #: 抽出来是为了能在没有 Docker 的机器上测编排逻辑（真的跑容器是 CI/演示的事）。
 Runner = Callable[[Sequence[str], str, float], Awaitable[tuple[int, str, str]]]
@@ -149,28 +171,7 @@ class DockerSandbox:
 
     def argv(self) -> list[str]:
         return [
-            "docker",
-            "run",
-            "--rm",
-            "--interactive",
-            "--network",
-            "none",  # 不给网络：算账不需要联网
-            "--memory",
-            "256m",
-            "--pids-limit",
-            "64",  # 防 fork 炸弹
-            "--read-only",  # 根文件系统只读，写不出文件
-            "--cap-drop",
-            "ALL",  # 一个 capability 都不给：算账用不到任何特权
-            "--security-opt",
-            "no-new-privileges",  # 不给 setuid 提权的机会
-            "--tmpfs",
-            "/tmp:size=16m",  # noqa: S108 - 容器内的 /tmp，且限了大小
-            "--cpus",
-            "0.5",
-            self._image,
-            "python",
-            "-",
+            "docker", "run", "--rm", "--interactive", *LOCKDOWN_ARGS, self._image, "python", "-",
         ]
 
     async def run(self, code: str) -> SandboxResult:
@@ -193,7 +194,7 @@ class DockerSandbox:
         return SandboxResult(exit_code=exit_code, stdout=out, stderr=err)
 
 
-def sandbox_tool(sandbox: DockerSandbox) -> BaseTool:
+def sandbox_tool(sandbox: CodeRunner) -> BaseTool:
     """造一个 run_python 工具。只在显式开启沙箱时注册。"""
 
     @tool("run_python")
