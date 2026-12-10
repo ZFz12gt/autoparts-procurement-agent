@@ -1,0 +1,66 @@
+# 一键起整套服务：假 ERP → MCP Server → API → 前端
+#
+#   DEEPSEEK_API_KEY=sk-xxx docker compose up --build
+#
+# 没有密钥也能起前三个（它们不调模型），只有 api 会启动失败并打印原因：
+# 这是有意的 fail-fast —— 没有模型密钥的 Agent 不发请求，只会在用户面前装作在工作。
+name: autoparts
+
+services:
+  mock-erp:
+    build: ./backend
+    command:
+      ["python", "-m", "autoparts.infrastructure.mock_erp", "--host", "0.0.0.0", "--port", "8081"]
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mcp:
+    build: ./backend
+    command: ["python", "-m", "autoparts.mcp"]
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "9000"
+      ERP_BASE_URL: http://mock-erp:8081
+    ports:
+      - "9000:9000"
+    depends_on:
+      mock-erp:
+        condition: service_healthy
+
+  api:
+    build: ./backend
+    command: ["python", "-m", "autoparts.api"]
+    environment:
+      APP_ENV: prod
+      # 容器里连 MCP 用服务名，不是 127.0.0.1（那是容器自己）
+      MCP_HOST: mcp
+      MCP_PORT: "9000"
+      ERP_BASE_URL: http://mock-erp:8081
+      # 故意给一个明显是占位符的值：留空会被配置校验拒绝，报错信息反而不如这句清楚
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-not-configured}
+    ports:
+      - "8000:8000"
+    depends_on:
+      - mcp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        # 浏览器侧的地址：容器内的 localhost 是用户的 localhost，所以这里必须写宿主可达的地址
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy

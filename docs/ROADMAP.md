@@ -88,7 +88,7 @@
 
 - [x] **C47** `test(e2e): 三个端到端场景`
 - [x] **C48** `docs: README 与架构图`
-- [ ] **C49** `chore: docker-compose 一键启动`
+- [x] **C49** `chore: docker-compose 一键启动`
 
 ---
 

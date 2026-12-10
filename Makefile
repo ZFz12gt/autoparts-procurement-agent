@@ -6,7 +6,7 @@ FRONTEND := frontend
 TASKS := uv run python tasks.py
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format type import-lint test cov check build clean web-install web-dev web-check
+.PHONY: help install lint format type import-lint test cov check build clean web-install web-dev web-check up down
 
 help:
 	@echo "install      安装开发依赖"
@@ -22,6 +22,8 @@ help:
 	@echo "web-install  安装前端依赖"
 	@echo "web-dev      启动前端开发服务器（需先起后端）"
 	@echo "web-check    前端类型检查、单测与构建"
+	@echo "up           docker compose 一键启动整套服务（需要 DEEPSEEK_API_KEY）"
+	@echo "down         停止并清理容器"
 
 install:
 	cd $(BACKEND) && uv sync --group dev
@@ -61,3 +63,9 @@ web-dev:
 
 web-check:
 	cd $(FRONTEND) && npm run check && npm run build
+
+up:
+	docker compose up --build -d
+
+down:
+	docker compose down

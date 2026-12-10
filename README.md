@@ -89,6 +89,18 @@ npm run dev                   # http://localhost:3000
 
 没有密钥也能跑工具链：MCP Server 与假 ERP 不调模型，只有 API/Agent 进程需要 `DEEPSEEK_API_KEY`。
 
+### 一条命令起整套（Docker）
+
+```bash
+DEEPSEEK_API_KEY=sk-... docker compose up --build
+# 前端 http://localhost:3000 · API :8000 · MCP :9000 · 假 ERP :8081
+```
+
+四个服务共用一个后端镜像（依赖完全相同，拆开只会让三个镜像慢慢漂），
+`api` 用 `--network` 里的服务名连 `mcp`、`mcp` 连 `mock-erp`；前端在**构建期**注入 API 地址
+（`NEXT_PUBLIC_*` 会被内联，运行期再设无效）。不配密钥时 `api` 会启动失败并打印原因，
+其余三个照常可跑——compose 文件的结构本身有契约测试盯着（`tests/contract/test_compose.py`）。
+
 ## 质量门禁
 
 ```bash
@@ -101,6 +113,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | 后端测试 | 1168 个用例，覆盖率 99.95% |
 | 前端测试 | 102 个用例（SSE 解析器、状态归约、表单、图表坐标） |
 | 真容器验收 | 5 个用例真的起 docker，验证 `--network none` / `--read-only` 生效 |
+| 部署契约 | 7 条 compose 结构断言（服务名互通、构建期变量、健康检查依赖） |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
 ## 关键设计决策
