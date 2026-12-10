@@ -29,7 +29,7 @@
 - [x] **C08** `feat(domain): 定义仓储端口的 Protocol`
 - [x] **C09** `feat(infra): ERP HTTP 客户端`
 - [x] **C10** `feat(infra): 领域映射器`
-- [ ] **C11** `feat(infra): 仓储实现替换假数据`
+- [x] **C11** `feat(infra): 仓储实现替换假数据`
 - [ ] **C12** `feat(infra): 演示用假 ERP 服务`
 
 ## Phase 2 · MCP 层
