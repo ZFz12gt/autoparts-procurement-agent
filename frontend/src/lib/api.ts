@@ -56,6 +56,48 @@ export async function streamChat(
     return;
   }
 
+  await consume(response, onEvent);
+}
+
+export type ApprovalDecision = "approve" | "reject";
+
+/**
+ * 提交审批结论，继续同一回合。
+ *
+ * 恢复也是一条 SSE 流（工具执行 + 模型后续输出都在里面），所以走同一套解析。
+ * approvalId 必须用最新那一帧里的：后端会校验，旧卡提交会被拒。
+ */
+export async function submitApproval(
+  sessionId: string,
+  approvalId: string,
+  decision: ApprovalDecision,
+  onEvent: (event: ChatEvent) => void,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}/api/chat/approval`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: sessionId,
+        approval_id: approvalId,
+        decision,
+      }),
+    });
+  } catch {
+    onEvent({
+      type: "error",
+      message: "无法连接后端",
+      hint: `确认 ${API_BASE} 已经启动`,
+      errorType: "system",
+    });
+    return;
+  }
+
+  await consume(response, onEvent);
+}
+
+async function consume(response: Response, onEvent: (event: ChatEvent) => void): Promise<void> {
   if (!response.ok) {
     // 流还没开始就失败（参数错、会话不存在）：后端会回结构化 JSON，不是 SSE
     onEvent(httpError(response.status, await readJson(response)));

@@ -22,6 +22,13 @@ export type TurnItem =
   | { kind: "note"; id: string; text: string }
   | { kind: "error"; id: string; message: string; hint?: string };
 
+export interface PendingApproval {
+  approvalId: string;
+  tool: string;
+  reason: string;
+  args: unknown;
+}
+
 export interface TurnState {
   items: TurnItem[];
   phase: Phase | null;
@@ -31,6 +38,8 @@ export interface TurnState {
   sessionId: string | null;
   /** 流是否结束（收到 done / error / approval）。界面据此决定能不能再发消息。 */
   settled: boolean;
+  /** 等待人工审批的操作；不是 null 时界面必须挡住新的提问（后端也会 409）。 */
+  pendingApproval: PendingApproval | null;
 }
 
 export const EMPTY_TURN: TurnState = {
@@ -40,6 +49,7 @@ export const EMPTY_TURN: TurnState = {
   visited: [],
   sessionId: null,
   settled: false,
+  pendingApproval: null,
 };
 
 let counter = 0;
@@ -52,6 +62,33 @@ function nextId(prefix: string): string {
 /** 测试里重置 id 计数，让断言稳定。 */
 export function resetIds(): void {
   counter = 0;
+}
+
+/** 提交审批结论：本地动作，清掉卡片并留一条记录，随后由调用方接上后续事件流。 */
+export function resolveApproval(state: TurnState, decision: "approve" | "reject"): TurnState {
+  const pending = state.pendingApproval;
+  if (!pending) return state;
+  const verb = decision === "approve" ? "已批准" : "已拒绝";
+  return {
+    ...state,
+    items: [...state.items, note(`${verb}：${pending.tool}`)],
+    pendingApproval: null,
+    settled: false,
+  };
+}
+
+/**
+ * 表单提交后把这张卡片「用掉」：清掉预览内容，界面就不再渲染那张表单。
+ *
+ * 不删掉卡片本身——用户需要看到「我刚才填的是什么、提交到了哪一步」。
+ */
+export function consumeTool(state: TurnState, id: string): TurnState {
+  return {
+    ...state,
+    items: state.items.map((item) =>
+      item.kind === "tool" && item.id === id ? { ...item, preview: "" } : item,
+    ),
+  };
 }
 
 /** 用户发问：这是界面本地动作，不是后端事件，所以单独一个入口。 */
@@ -148,6 +185,12 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
       return {
         ...state,
         items: [...state.items, note(`等待审批：${event.reason}`)],
+        pendingApproval: {
+          approvalId: event.approvalId,
+          tool: event.tool,
+          reason: event.reason,
+          args: event.args,
+        },
         settled: true,
       };
 

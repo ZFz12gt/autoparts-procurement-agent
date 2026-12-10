@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { addUser, EMPTY_TURN, reduce, resetIds, type TurnItem } from "./turn";
+import {
+  addUser,
+  EMPTY_TURN,
+  reduce,
+  resetIds,
+  consumeTool,
+  resolveApproval,
+  type TurnItem,
+} from "./turn";
 import type { ChatEvent } from "./types";
 
 beforeEach(() => {
@@ -173,6 +181,53 @@ describe("收尾", () => {
     expect(state.items[0]).toMatchObject({ kind: "error" });
   });
 
+  it("审批帧记下待批准的操作", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      {
+        type: "approval",
+        approvalId: "i1",
+        tool: "order_create",
+        args: { quantity: 5 },
+        reason: "创建采购订单",
+      },
+    ]);
+
+    expect(state.pendingApproval).toMatchObject({
+      approvalId: "i1",
+      tool: "order_create",
+      reason: "创建采购订单",
+    });
+  });
+
+  it("提交审批后清掉卡片，并留一条记录", () => {
+    const pending = run([
+      { type: "approval", approvalId: "i1", tool: "order_create", args: {}, reason: "下单" },
+    ]);
+
+    const approved = resolveApproval(pending, "approve");
+
+    expect(approved.pendingApproval).toBeNull();
+    expect(approved.settled).toBe(false); // 后续事件流继续往这里写
+    expect(texts(approved.items)).toContain("已批准：order_create");
+  });
+
+  it("拒绝同样留记录（文字要说清是拒绝）", () => {
+    const pending = run([
+      { type: "approval", approvalId: "i1", tool: "order_create", args: {}, reason: "下单" },
+    ]);
+
+    expect(texts(resolveApproval(pending, "reject").items)).toContain(
+      "已拒绝：order_create",
+    );
+  });
+
+  it("没有待批准操作时 resolveApproval 是空操作", () => {
+    const state = run([{ type: "done", sessionId: "s1", answer: "好", toolCalls: 0 }]);
+
+    expect(resolveApproval(state, "approve")).toBe(state);
+  });
+
   it("审批也是本轮的终点（等下一个人工动作）", () => {
     const state = run([
       { type: "start", sessionId: "s1" },
@@ -198,6 +253,35 @@ describe("用户消息", () => {
 
     expect(state.settled).toBe(false);
     expect(state.items.at(-1)).toMatchObject({ kind: "user", text: "那价格呢" });
+  });
+});
+
+describe("表单提交", () => {
+  it("consumeTool 清掉预览，卡片不再渲染表单", () => {
+    const state = run([
+      { type: "tool_start", name: "ask_missing_fields", args: {} },
+      { type: "tool_end", name: "ask_missing_fields", ok: true, preview: '{"kind":"form"}' },
+    ]);
+    const id = state.items[0]!.id;
+
+    const consumed = consumeTool(state, id);
+
+    expect(consumed.items[0]).toMatchObject({ kind: "tool", preview: "" });
+    expect(state.items[0]).toMatchObject({ kind: "tool", preview: '{"kind":"form"}' }); // 不可变
+  });
+
+  it("consumeTool 不动别的卡片", () => {
+    const state = run([
+      { type: "tool_start", name: "part_query", args: {} },
+      { type: "tool_end", name: "part_query", ok: true, preview: "a" },
+      { type: "tool_start", name: "ask_missing_fields", args: {} },
+      { type: "tool_end", name: "ask_missing_fields", ok: true, preview: "b" },
+    ]);
+
+    const consumed = consumeTool(state, state.items[1]!.id);
+
+    expect(consumed.items[0]).toMatchObject({ preview: "a" });
+    expect(consumed.items[1]).toMatchObject({ preview: "" });
   });
 });
 

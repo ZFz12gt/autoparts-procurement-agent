@@ -325,3 +325,157 @@ body {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* ---------- 人工介入卡片（审批 / 补全） ---------- */
+.card {
+  align-self: flex-start;
+  width: min(100%, 560px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #12151c;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card.approval {
+  border-color: #7c5a12;
+  background: #1a1710;
+}
+
+.card.form {
+  border-color: #1d3f66;
+  background: #101722;
+}
+
+.card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.tag {
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.card.approval .tag {
+  color: #fbbf24;
+  border-color: #7c5a12;
+}
+
+.card.form .tag {
+  color: #7dd3fc;
+  border-color: #1d3f66;
+}
+
+.card-title {
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.card-body {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: 6px 10px;
+  font-size: 13px;
+}
+
+.card-body dt {
+  color: var(--muted);
+}
+
+.card-body dd {
+  margin: 0;
+}
+
+.card-body pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+.card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.card-actions button {
+  padding: 8px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.card-actions button.ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.card-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.field-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text);
+}
+
+.req {
+  color: var(--danger);
+}
+
+.field-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.field input,
+.field select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0f1218;
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 12px;
+}

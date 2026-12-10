@@ -10,9 +10,19 @@
 
 import { useState } from "react";
 
+import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
 import PhaseBar from "@/components/PhaseBar";
-import { streamChat } from "@/lib/api";
-import { addUser, EMPTY_TURN, reduce, type TurnItem, type TurnState } from "@/lib/turn";
+import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
+import { parseForm } from "@/lib/form";
+import {
+  addUser,
+  consumeTool,
+  EMPTY_TURN,
+  reduce,
+  resolveApproval,
+  type TurnItem,
+  type TurnState,
+} from "@/lib/turn";
 
 const HINTS = ["哪些件低于安全库存？", "曼牌和博世的机油滤清器价格差多少？", "这个月采购总额是多少？"];
 
@@ -23,14 +33,26 @@ export default function ChatPanel() {
 
   async function send(picked?: string) {
     const message = (picked ?? draft).trim();
-    if (!message || busy) return;
+    if (!message || busy || state.pendingApproval) return;
 
     setDraft("");
     setBusy(true);
     setState((current) => addUser(current, message));
-    await streamChat(message, (event) => setState((current) => reduce(current, event)), {
-      sessionId: state.sessionId,
-    });
+    await streamChat(message, dispatchEvent, { sessionId: state.sessionId });
+    setBusy(false);
+  }
+
+  function dispatchEvent(event: Parameters<typeof reduce>[1]) {
+    setState((current) => reduce(current, event));
+  }
+
+  async function decide(decision: ApprovalDecision) {
+    const pending = state.pendingApproval;
+    if (!pending || !state.sessionId || busy) return;
+
+    setBusy(true);
+    setState((current) => resolveApproval(current, decision));
+    await submitApproval(state.sessionId, pending.approvalId, decision, dispatchEvent);
     setBusy(false);
   }
 
@@ -39,9 +61,26 @@ export default function ChatPanel() {
       <PhaseBar visited={state.visited} current={state.phase} />
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
-        {state.items.map((item) => (
-          <Item key={item.id} item={item} />
-        ))}
+        {state.items.map((item) => {
+          const form = item.kind === "tool" && item.status === "ok" ? parseForm(item.preview) : null;
+          if (form) {
+            return (
+              <MissingForm
+                key={item.id}
+                spec={form}
+                disabled={busy}
+                onSubmit={(text) => {
+                  setState((current) => consumeTool(current, item.id));
+                  void send(text);
+                }}
+              />
+            );
+          }
+          return <Item key={item.id} item={item} />;
+        })}
+        {state.pendingApproval ? (
+          <ApprovalCard pending={state.pendingApproval} disabled={busy} onDecide={(d) => void decide(d)} />
+        ) : null}
         {busy ? (
           <div className="status" role="status">
             {state.phaseLabel || "正在处理"}…
@@ -64,7 +103,11 @@ export default function ChatPanel() {
           rows={2}
           aria-label="输入问题"
         />
-        <button type="button" onClick={() => void send()} disabled={busy || !draft.trim()}>
+        <button
+          type="button"
+          onClick={() => void send()}
+          disabled={busy || !draft.trim() || state.pendingApproval !== null}
+        >
           发送
         </button>
       </div>
