@@ -1,0 +1,178 @@
+"""可观测性：一次回合的 trace。
+
+旧的 test_observability.py 测的是 Langfuse 上报；这里测同一条底线——**一个回合结束后
+能不能复盘它**：走了哪些阶段、调了哪些工具、各花多久、评审判了什么。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastmcp import FastMCP
+from langchain_core.messages import AIMessage
+
+from autoparts.agent.tracing import MAX_TOOL_SPANS, TraceRecorder
+from autoparts.api.app import create_app
+from autoparts.api.session import InMemoryConversationStore
+from fakes import ScriptedChatModel
+
+INVENTORY_ARGS: dict[str, Any] = {}
+
+
+@asynccontextmanager
+async def api(mcp_server: FastMCP, model: ScriptedChatModel) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(tool_source=mcp_server, model=model, store=InMemoryConversationStore())
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            yield client
+
+
+async def read_events(response: httpx.Response) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    name: str | None = None
+    async for line in response.aiter_lines():
+        if line.startswith("event: "):
+            name = line.removeprefix("event: ")
+        elif line.startswith("data: ") and name:
+            events.append((name, json.loads(line.removeprefix("data: "))))
+            name = None
+    return events
+
+
+def tool_model() -> ScriptedChatModel:
+    return ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "inventory_warning",
+                        "args": INVENTORY_ARGS,
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="有 3 条低于安全库存。"),
+        ]
+    )
+
+
+# ---------------------------------------------------------------- 记录器本身
+
+
+def test_recorder_collects_phases_tools_and_duration() -> None:
+    recorder = TraceRecorder(session_id="s1", question="哪些件缺货")
+    recorder.phase("planning")
+    recorder.phase("planning")  # 重复阶段只记一次：进度条语义
+    recorder.phase("executing")
+    recorder.tool_started("run-1", "inventory_warning")
+    recorder.tool_finished("run-1", "inventory_warning", ok=True)
+    recorder.reviewed("pass", 1, "数据完整")
+
+    trace = recorder.finish(status="done")
+
+    assert trace["phases"] == ["planning", "executing"]
+    span = trace["tools"][0]
+    assert span["name"] == "inventory_warning"
+    assert span["ok"] is True
+    assert span["errorType"] is None
+    assert span["durationMs"] >= 0
+    assert trace["review"]["verdict"] == "pass"
+    assert trace["attempts"] == 1
+    assert trace["durationMs"] >= 0
+    assert trace["status"] == "done"
+
+
+def test_recorder_caps_tool_spans() -> None:
+    """异常循环里工具会被调几百次：trace 不能跟着无限长。"""
+    recorder = TraceRecorder(session_id="s", question="q")
+    for index in range(MAX_TOOL_SPANS + 5):
+        recorder.tool_started(str(index), "t")
+        recorder.tool_finished(str(index), "t", ok=True)
+
+    trace = recorder.finish(status="done")
+
+    assert len(trace["tools"]) == MAX_TOOL_SPANS
+    assert trace["toolCount"] == MAX_TOOL_SPANS + 5
+
+
+def test_tool_finish_without_start_still_records() -> None:
+    """兜底路径（中间件拦下的工具）没有 start 事件，也必须留下痕迹。"""
+    recorder = TraceRecorder(session_id="s", question="q")
+    recorder.tool_finished("ghost", "generate_document", ok=False, error_type="param")
+
+    trace = recorder.finish(status="error", error="格式不对")
+
+    assert trace["tools"][0]["name"] == "generate_document"
+    assert trace["tools"][0]["errorType"] == "param"
+    assert trace["error"] == "格式不对"
+
+
+# ---------------------------------------------------------------- 真回合
+
+
+async def test_trace_is_queryable_after_a_turn(mcp_server: FastMCP) -> None:
+    async with api(mcp_server, tool_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "哪些件缺货"}) as r:
+            events = await read_events(r)
+        session_id = events[0][1]["sessionId"]
+        records = (await client.get("/api/traces", params={"session_id": session_id})).json()
+
+    assert records["total"] == 1
+    trace = records["records"][0]
+    assert trace["question"] == "哪些件缺货"
+    assert trace["status"] == "done"
+    assert trace["phases"][0] == "planning"
+    assert trace["phases"][-1] == "result"
+    assert trace["tools"][0]["name"] == "inventory_warning"
+    assert trace["tools"][0]["ok"] is True
+    assert trace["toolCount"] == 1
+
+
+async def test_failed_turn_is_recorded_with_status(mcp_server: FastMCP) -> None:
+    """失败也要留 trace：出问题的那一轮才是最有价值的一轮。"""
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "generate_document",
+                        "args": {"title": "报告", "content": "正文", "format": "pdf"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="换个格式重来。"),
+        ]
+    )
+    async with api(mcp_server, model) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "导出 pdf"}) as r:
+            events = await read_events(r)
+        session_id = events[0][1]["sessionId"]
+        trace = (await client.get("/api/traces")).json()["records"][0]
+
+    assert trace["sessionId"] == session_id
+    assert trace["status"] == "done"  # 工具失败但回合正常收尾
+    assert trace["tools"][0]["ok"] is False
+    assert trace["tools"][0]["errorType"] == "param"
+
+
+async def test_traces_can_be_filtered_by_session(mcp_server: FastMCP) -> None:
+    model = ScriptedChatModel(responses=[AIMessage(content="库存充足。")])
+    async with api(mcp_server, model) as client:
+        for _ in range(2):
+            async with client.stream("POST", "/api/chat", json={"message": "库存够吗"}) as r:
+                await read_events(r)
+        everything = (await client.get("/api/traces")).json()
+        nothing = (await client.get("/api/traces", params={"session_id": "nope"})).json()
+
+    assert everything["total"] == 2
+    assert nothing["total"] == 0

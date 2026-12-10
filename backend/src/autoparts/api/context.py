@@ -22,6 +22,7 @@ from ..agent.harness.review_gate import ReviewGate
 from ..agent.memory import MemoryStore
 from ..agent.runtime import AgentRuntime
 from ..agent.skills import Skill
+from ..agent.tracing import TraceStore
 from ..shared.errors import InfrastructureError
 from .session import AsyncConversationStore
 
@@ -39,6 +40,7 @@ class AppContext:
     harness: HarnessConfig
     memory: MemoryStore
     artifacts: ArtifactStore
+    traces: TraceStore
     skills: tuple[Skill, ...] = ()
     reviewer: ReviewGate | None = None
 

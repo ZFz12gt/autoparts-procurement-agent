@@ -38,6 +38,7 @@ from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, sandbox_tool
 from ..agent.skills import build_skill_tool, index_prompt, load_skills
 from ..agent.subagents import build_delegate_tool
+from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
 from ..infrastructure.mongo import MongoStores, open_mongo
 from ..settings import Settings, get_settings
@@ -47,6 +48,7 @@ from .context import AppContext
 from .errors import install_error_handlers
 from .routers import artifacts as artifacts_router
 from .routers import chat, health, history
+from .routers import traces as traces_router
 from .session import AsyncConversationStore, ConversationStore, InMemoryConversationStore
 
 __all__ = ["create_app"]
@@ -193,6 +195,11 @@ def create_app(
                 harness=harness,
                 memory=memory,
                 artifacts=artifacts,
+                traces=(
+                    MongoTraceStore(mongo.client, resolved.mongo_db)
+                    if mongo is not None
+                    else InMemoryTraceStore()
+                ),
                 skills=skills,
                 reviewer=_make_reviewer(harness, resolved),
             )
@@ -221,4 +228,5 @@ def create_app(
     app.include_router(chat.router)
     app.include_router(history.router)
     app.include_router(artifacts_router.router)
+    app.include_router(traces_router.router)
     return app

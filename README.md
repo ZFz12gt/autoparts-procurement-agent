@@ -20,6 +20,7 @@
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only` 容器里算数，不降级到宿主执行 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
+| 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) |
 
 ## 架构
 

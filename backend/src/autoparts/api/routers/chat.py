@@ -33,10 +33,12 @@ from pydantic import BaseModel, Field
 
 from ...agent.harness.router import route
 from ...agent.harness.tool_errors import track_failures
+from ...agent.tracing import TraceRecorder
 from ...shared.errors import AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
 from ..context import AppContext, AppContextDep
 from ..sse import (
+    _read_status,
     approval_event,
     done_event,
     error_event,
@@ -147,6 +149,7 @@ async def _turn(
     decision = route(message, context.harness)
     messages: list[Any] = [*history, HumanMessage(message)]
     turn = TurnState()
+    trace = TraceRecorder(session_id=session_id, question=message)
     attempt = 0
 
     try:
@@ -157,15 +160,17 @@ async def _turn(
                 # 打回重跑是**新的一次图执行**，状态从零开始。显式把阶段起点置为
                 # 「规划中」，否则前两个阶段事件会重新发一遍，进度条看起来像倒退。
                 initial["phase"] = "planning"
-            async for frame in _stream(context, session_id, initial, turn):
+            async for frame in _stream(context, session_id, initial, turn, trace):
                 yield frame
 
             if turn.pending is not None:
                 # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了
                 await context.store.aappend(session_id, [HumanMessage(message)])
+                await _save_trace(context, trace, status="approval")
                 yield approval_event(turn.pending)
                 return
             if not turn.answer:
+                await _save_trace(context, trace, status="no_answer")
                 yield _no_answer()
                 return
             reviewer = context.reviewer
@@ -179,6 +184,7 @@ async def _turn(
             outcome = await reviewer.evaluate(
                 question=message, answer=turn.answer, task_type=decision.task_type
             )
+            trace.reviewed(outcome.verdict.value, attempt, outcome.reason)
             yield review_event(outcome.verdict.value, outcome.reason, attempt)
             if outcome.passed:
                 break
@@ -190,14 +196,17 @@ async def _turn(
             ]
     except AppError as exc:
         logger.warning("chat failed: %s", exc)
+        await _save_trace(context, trace, status="error", error=exc.message)
         yield error_event(exc)
         return
     except Exception as exc:  # 边界：流里的异常只能变成一帧，不能变成 500
         logger.exception("chat crashed: %s", exc)
+        await _save_trace(context, trace, status="error", error=str(exc))
         yield _crashed()
         return
 
     await context.store.aappend(session_id, [HumanMessage(message), AIMessage(turn.answer)])
+    await _save_trace(context, trace, status="done")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -206,25 +215,33 @@ async def _resume(context: AppContext, session_id: str, decision: str) -> AsyncI
     再打回会变成「批了又重做」，与用户的确认动作冲突。"""
     yield start_event(session_id)
     turn = TurnState()
+    trace = TraceRecorder(session_id=session_id, question=f"[审批恢复：{decision}]")
     try:
-        async for frame in _stream(context, session_id, Command(resume=decision), turn):
+        async for frame in _stream(
+            context, session_id, Command(resume=decision), turn, trace
+        ):
             yield frame
         if turn.pending is not None:  # 一回合里有第二个写工具
+            await _save_trace(context, trace, status="approval")
             yield approval_event(turn.pending)
             return
         if not turn.answer:
+            await _save_trace(context, trace, status="no_answer")
             yield _no_answer()
             return
     except AppError as exc:
         logger.warning("approval resume failed: %s", exc)
+        await _save_trace(context, trace, status="error", error=exc.message)
         yield error_event(exc)
         return
     except Exception as exc:  # 边界：同上
         logger.exception("approval resume crashed: %s", exc)
+        await _save_trace(context, trace, status="error", error=str(exc))
         yield _crashed()
         return
 
     await context.store.aappend(session_id, [AIMessage(turn.answer)])
+    await _save_trace(context, trace, status="done")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -233,6 +250,7 @@ async def _stream(
     session_id: str,
     payload: Any,
     turn: TurnState,
+    trace: TraceRecorder,
 ) -> AsyncIterator[str]:
     """把图的执行翻译成 SSE 帧，并把结果收进 ``turn``。"""
     buffer: list[str] = []
@@ -242,6 +260,7 @@ async def _stream(
         async for event in context.agent.graph.astream_events(
             payload, config=config, version="v2"
         ):
+            _record(trace, event)
             frame = _frame(event)
             if frame is None:
                 continue
@@ -257,6 +276,7 @@ async def _stream(
                     yield token_event(text)
             elif frame.startswith("phase:"):
                 phase, _, label = frame[len("phase:") :].partition("|")
+                trace.phase(phase)
                 yield phase_event(phase, label or phase)
             elif frame.startswith("todos:"):
                 yield todo_event(json.loads(frame[len("todos:") :]))
@@ -265,6 +285,7 @@ async def _stream(
     # 被异常兜底接住的工具没有走正常执行路径，on_tool_end 不会触发：这里补上结束帧，
     # 否则前端会留一张永远转圈的工具卡片。
     for name, preview in failures:
+        trace.record_failure(name, _error_type_of(preview))
         yield tool_end_event(name, preview)  # preview 是失败信封，ok/errorType 从里面读
 
     turn.answer = "".join(buffer).strip()
@@ -312,6 +333,35 @@ def _frame(event: Mapping[str, Any]) -> str | tuple[str] | None:
     if kind == "on_chain_stream":
         return _phase_frame(event)
     return None
+
+
+def _error_type_of(preview: str) -> str | None:
+    try:
+        payload = json.loads(preview)
+    except ValueError:
+        return None
+    value = payload.get("error_type") if isinstance(payload, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
+    """把工具事件记进 trace。用 run_id 而不是名字配对：同一轮里同名工具会被调多次。"""
+    kind = event.get("event")
+    run_id = str(event.get("run_id", ""))
+    if kind == "on_tool_start":
+        trace.tool_started(run_id, str(event.get("name", "")))
+    elif kind == "on_tool_end":
+        output = event["data"].get("output")
+        ok, error_type = _read_status(_text_of(output))
+        trace.tool_finished(
+            run_id, str(event.get("name", "")), ok=ok, error_type=error_type
+        )
+
+
+async def _save_trace(
+    context: AppContext, trace: TraceRecorder, *, status: str, error: str | None = None
+) -> None:
+    await context.traces.asave(trace.finish(status=status, error=error))
 
 
 def _phase_frame(event: Mapping[str, Any]) -> str | None:
