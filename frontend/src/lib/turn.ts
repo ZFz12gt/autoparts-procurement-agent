@@ -1,0 +1,212 @@
+/**
+ * 一轮对话的界面状态归约：事件进 → 列表出。
+ *
+ * 单独抽出来是为了能测：界面里最容易错的是「什么时候清空、什么时候覆盖」，
+ * 而这些又最容易在真实点击中被忽略（一个多出来的旧草稿气泡，谁都不会注意）。
+ *
+ * 三条规则，都是被后端行为逼出来的：
+ * 1. 打回重跑会**先流出草稿**，所以 review=revise 时必须清空当前气泡，
+ *    否则用户看到「草稿+修正」拼在一起的怪句子；
+ * 2. `done.answer` 是权威答案，覆盖已累积的 token —— 它包含重跑后的最终版本；
+ * 3. 工具卡片按「最后一个同名且还在跑」的匹配，因为一轮里同名工具可能被调多次。
+ */
+
+import type { ChatEvent, Phase } from "./types";
+
+export type ToolStatus = "running" | "ok" | "failed";
+
+export type TurnItem =
+  | { kind: "user"; id: string; text: string }
+  | { kind: "assistant"; id: string; text: string; streaming: boolean }
+  | { kind: "tool"; id: string; name: string; status: ToolStatus; preview: string }
+  | { kind: "note"; id: string; text: string }
+  | { kind: "error"; id: string; message: string; hint?: string };
+
+export interface TurnState {
+  items: TurnItem[];
+  phase: Phase | null;
+  phaseLabel: string;
+  sessionId: string | null;
+  /** 流是否结束（收到 done / error / approval）。界面据此决定能不能再发消息。 */
+  settled: boolean;
+}
+
+export const EMPTY_TURN: TurnState = {
+  items: [],
+  phase: null,
+  phaseLabel: "",
+  sessionId: null,
+  settled: false,
+};
+
+let counter = 0;
+
+function nextId(prefix: string): string {
+  counter += 1;
+  return `${prefix}-${counter}`;
+}
+
+/** 测试里重置 id 计数，让断言稳定。 */
+export function resetIds(): void {
+  counter = 0;
+}
+
+/** 用户发问：这是界面本地动作，不是后端事件，所以单独一个入口。 */
+export function addUser(state: TurnState, text: string): TurnState {
+  return {
+    ...state,
+    items: [...state.items, { kind: "user", id: nextId("user"), text }],
+    settled: false,
+  };
+}
+
+export function reduce(state: TurnState, event: ChatEvent): TurnState {
+  switch (event.type) {
+    case "start":
+      // 不在这里建气泡：模型可能先调工具，答案要到工具卡片之后再说。
+      // 空气泡挂在上面，看起来就像「回答在工具之前」。
+      return { ...state, sessionId: event.sessionId || state.sessionId };
+
+    case "token": {
+      if (!event.text) return state;
+      const items = [...state.items];
+      const index = lastItem(items);
+      const last = index >= 0 ? items[index] : undefined;
+      if (last?.kind === "assistant" && last.streaming) {
+        items[index] = { ...last, text: last.text + event.text };
+      } else {
+        items.push(assistant(event.text, true));
+      }
+      return { ...state, items };
+    }
+
+    case "tool_start":
+      return {
+        ...state,
+        items: [
+          ...state.items,
+          { kind: "tool", id: nextId("tool"), name: event.name, status: "running", preview: "" },
+        ],
+      };
+
+    case "tool_end": {
+      const items = [...state.items];
+      const index = lastRunningTool(items, event.name);
+      if (index < 0) {
+        items.push({
+          kind: "tool",
+          id: nextId("tool"),
+          name: event.name,
+          status: event.ok ? "ok" : "failed",
+          preview: event.preview,
+        });
+      } else {
+        items[index] = {
+          ...(items[index] as ToolItem),
+          status: event.ok ? "ok" : "failed",
+          preview: event.preview,
+        };
+      }
+      return { ...state, items };
+    }
+
+    case "phase":
+      return { ...state, phase: event.phase, phaseLabel: event.label };
+
+    case "review":
+      if (event.verdict === "timeout") {
+        // 评审自己没结论（超时/报错）：后端放行，界面也放行，不拿这个打扰用户
+        return { ...state, items: [...state.items, note("评审未给出结论，已放行")] };
+      }
+      if (event.verdict === "pass") {
+        return { ...state, items: [...state.items, note(`评审通过：${event.reason}`)] };
+      }
+      // 打回：丢掉这一版草稿，说明在前、新答案在后，读起来才顺
+      return {
+        ...state,
+        items: [
+          ...dropStreamingAssistant(state.items),
+          note(`第 ${event.attempt} 次评审打回：${event.reason}`),
+        ],
+      };
+
+    case "approval":
+      return {
+        ...state,
+        items: [...state.items, note(`等待审批：${event.reason}`)],
+        settled: true,
+      };
+
+    case "done": {
+      const items = [...state.items];
+      const index = lastAssistantIndex(items);
+      const finalized: TurnItem = {
+        kind: "assistant",
+        id: index >= 0 ? items[index]!.id : nextId("assistant"),
+        text: event.answer,
+        streaming: false,
+      };
+      if (index < 0) items.push(finalized);
+      else items[index] = finalized;
+      return { ...state, items, sessionId: event.sessionId || state.sessionId, settled: true };
+    }
+
+    case "error":
+      return {
+        ...state,
+        items: [
+          ...closeAssistant(state.items),
+          { kind: "error", id: nextId("error"), message: event.message, hint: event.hint },
+        ],
+        settled: true,
+      };
+
+    default:
+      return state;
+  }
+}
+
+type AssistantItem = Extract<TurnItem, { kind: "assistant" }>;
+type ToolItem = Extract<TurnItem, { kind: "tool" }>;
+
+function assistant(text: string, streaming: boolean): AssistantItem {
+  return { kind: "assistant", id: nextId("assistant"), text, streaming };
+}
+
+function note(text: string): TurnItem {
+  return { kind: "note", id: nextId("note"), text };
+}
+
+function lastItem(items: TurnItem[]): number {
+  return items.length - 1;
+}
+
+function lastAssistantIndex(items: TurnItem[]): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (items[index]?.kind === "assistant") return index;
+  }
+  return -1;
+}
+
+function lastRunningTool(items: TurnItem[], name: string): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.kind === "tool" && item.name === name && item.status === "running") return index;
+  }
+  return -1;
+}
+
+/**
+ * 打回时丢掉**还没定稿**的 assistant 气泡。
+ *
+ * 留着它清空内容也能跑，但用户会看到「空气泡 → 说明 → 新答案」，中间那个空壳纯属噪音。
+ * 换成一整块新气泡，视觉上就是「这一版作废，重新给一版」。
+ */
+function dropStreamingAssistant(items: TurnItem[]): TurnItem[] {
+  return items.filter((item) => !(item.kind === "assistant" && item.streaming));
+}
+
+/** 流结束（出错）时把所有气泡的 streaming 关掉，避免界面一直显示「正在输入」。 */
+function closeAssistant(items: TurnItem[]): TurnItem[] {
+  return items.map((item) => (item.kind === "assistant" ? { ...item, streaming: false } : item));
+}

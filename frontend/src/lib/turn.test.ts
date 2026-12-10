@@ -1,0 +1,214 @@
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { addUser, EMPTY_TURN, reduce, resetIds, type TurnItem } from "./turn";
+import type { ChatEvent } from "./types";
+
+beforeEach(() => {
+  resetIds();
+});
+
+function run(events: ChatEvent[]) {
+  return events.reduce(reduce, EMPTY_TURN);
+}
+
+function texts(items: TurnItem[]): string[] {
+  return items.map((item) => (item.kind === "tool" ? item.name : "text" in item ? item.text : ""));
+}
+
+describe("token 累积", () => {
+  it("start 不建空气泡（答案要排在工具卡片之后）", () => {
+    const state = run([{ type: "start", sessionId: "s1" }]);
+
+    expect(state.items).toEqual([]);
+    expect(state.settled).toBe(false);
+  });
+
+  it("token 逐字追加到同一个气泡", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "token", text: "当前有 " },
+      { type: "token", text: "3 条" },
+    ]);
+
+    expect(state.items).toHaveLength(1);
+    expect(texts(state.items)).toEqual(["当前有 3 条"]);
+  });
+
+  it("没有 start 也能落字（防御式：事件丢了不该整段消失）", () => {
+    const state = run([{ type: "token", text: "你好" }]);
+
+    expect(texts(state.items)).toEqual(["你好"]);
+  });
+
+  it("空 token 不改状态（避免无意义重渲染）", () => {
+    const once = run([{ type: "token", text: "好" }]);
+    const twice = reduce(once, { type: "token", text: "" });
+
+    expect(twice).toBe(once);
+  });
+
+  it("sessionId 从 start 事件来，前端不自己造", () => {
+    expect(run([{ type: "start", sessionId: "abc" }]).sessionId).toBe("abc");
+  });
+});
+
+describe("工具卡片", () => {
+  it("tool_start 建卡片，tool_end 就地更新", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "tool_start", name: "inventory_warning", args: {} },
+      { type: "tool_end", name: "inventory_warning", ok: true, preview: '{"total":3}' },
+    ]);
+
+    const tools = state.items.filter((item) => item.kind === "tool");
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ status: "ok", preview: '{"total":3}' });
+  });
+
+  it("工具失败时状态是 failed，预览照样保留", () => {
+    const state = run([
+      { type: "tool_start", name: "order_create", args: {} },
+      { type: "tool_end", name: "order_create", ok: false, preview: '{"ok":false}' },
+    ]);
+
+    expect(state.items[0]).toMatchObject({ kind: "tool", status: "failed" });
+  });
+
+  it("同名工具调两次会得到两张卡片", () => {
+    const state = run([
+      { type: "tool_start", name: "part_query", args: {} },
+      { type: "tool_end", name: "part_query", ok: true, preview: "a" },
+      { type: "tool_start", name: "part_query", args: {} },
+      { type: "tool_end", name: "part_query", ok: true, preview: "b" },
+    ]);
+
+    expect(state.items).toHaveLength(2);
+  });
+
+  it("只有 end 没有 start（事件丢失）时补一张卡片", () => {
+    const state = run([{ type: "tool_end", name: "part_query", ok: true, preview: "a" }]);
+
+    expect(state.items[0]).toMatchObject({ kind: "tool", name: "part_query", status: "ok" });
+  });
+
+  it("工具卡片不会吃掉后面的 token", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "tool_start", name: "part_query", args: {} },
+      { type: "tool_end", name: "part_query", ok: true, preview: "" },
+      { type: "token", text: "找到 2 条" },
+    ]);
+
+    // 工具卡片在前、答案在后：这才是用户读到的顺序
+    expect(texts(state.items)).toEqual(["part_query", "找到 2 条"]);
+  });
+});
+
+describe("评审与打回", () => {
+  it("打回时清空草稿，只留一条说明", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "token", text: "库存看起来还行" },
+      { type: "review", verdict: "revise", reason: "没有数字", attempt: 1 },
+      { type: "token", text: "当前 3 条，缺口 12 件" },
+    ]);
+
+    expect(texts(state.items)).toEqual(["第 1 次评审打回：没有数字", "当前 3 条，缺口 12 件"]);
+  });
+
+  it("评审通过也留一条说明（用户知道为什么多等了一会儿）", () => {
+    const state = run([{ type: "review", verdict: "pass", reason: "有数据支撑", attempt: 1 }]);
+
+    expect(texts(state.items)).toEqual(["评审通过：有数据支撑"]);
+  });
+
+  it("评审超时只说一句「已放行」，不说「通过」", () => {
+    const state = run([{ type: "review", verdict: "timeout", reason: "评审超时", attempt: 1 }]);
+
+    expect(texts(state.items)).toEqual(["评审未给出结论，已放行"]);
+  });
+});
+
+describe("收尾", () => {
+  it("done.answer 覆盖累积的 token（它是重跑后的最终版）", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "token", text: "草稿" },
+      { type: "done", sessionId: "s1", answer: "最终答案", toolCalls: 1 },
+    ]);
+
+    expect(texts(state.items)).toEqual(["最终答案"]);
+    expect(state.settled).toBe(true);
+  });
+
+  it("done 之后气泡不再是 streaming", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "done", sessionId: "s1", answer: "好", toolCalls: 0 },
+    ]);
+
+    expect(state.items[0]).toMatchObject({ kind: "assistant", streaming: false });
+  });
+
+  it("error 关掉 streaming 并附上 hint", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "token", text: "说到一半" },
+      { type: "error", message: "对话中断", hint: "重试一次", errorType: "system" },
+    ]);
+
+    expect(state.items.at(-1)).toMatchObject({ kind: "error", message: "对话中断" });
+    expect(state.items[0]).toMatchObject({ kind: "assistant", streaming: false });
+    expect(state.settled).toBe(true);
+  });
+
+  it("一个字都没吐就出错时不留空气泡", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      { type: "error", message: "无法连接后端", errorType: "system" },
+    ]);
+
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]).toMatchObject({ kind: "error" });
+  });
+
+  it("审批也是本轮的终点（等下一个人工动作）", () => {
+    const state = run([
+      { type: "start", sessionId: "s1" },
+      {
+        type: "approval",
+        approvalId: "i1",
+        tool: "order_create",
+        args: {},
+        reason: "创建采购订单",
+      },
+    ]);
+
+    expect(state.settled).toBe(true);
+    expect(texts(state.items)).toContain("等待审批：创建采购订单");
+  });
+});
+
+describe("用户消息", () => {
+  it("addUser 追加气泡并把 settled 置回 false", () => {
+    const settled = run([{ type: "done", sessionId: "s1", answer: "好", toolCalls: 0 }]);
+
+    const state = addUser(settled, "那价格呢");
+
+    expect(state.settled).toBe(false);
+    expect(state.items.at(-1)).toMatchObject({ kind: "user", text: "那价格呢" });
+  });
+});
+
+describe("阶段", () => {
+  it("phase 事件被记住，供进度条渲染", () => {
+    const state = run([
+      { type: "phase", phase: "planning", label: "规划中" },
+      { type: "phase", phase: "executing", label: "执行中" },
+    ]);
+
+    expect(state.phase).toBe("executing");
+    expect(state.phaseLabel).toBe("执行中");
+  });
+});

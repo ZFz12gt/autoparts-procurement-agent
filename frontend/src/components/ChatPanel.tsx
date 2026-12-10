@@ -1,76 +1,63 @@
 "use client";
 
 /**
- * 最小对话面板：一个输入框、一串气泡、一个「发送」。
+ * 对话面板：边收边渲染。
  *
- * 刻意只做这些：先把「浏览器能不能跟后端说上话」跑通。流式逐字、工具卡片、阶段进度条
- * 都要求这层先稳定——否则界面出问题时你分不清是 SSE 解析错了还是布局错了。
- *
- * 状态只有三样：消息列表、会话 ID、是否在等回复。会话 ID 由后端在 start 事件里给，
- * 前端不自己生成——续聊对不对，取决于「前后端认的是同一个 ID」。
+ * 界面状态全在 `lib/turn.ts` 的归约函数里（那份文件是可测的），这里只负责画和发请求。
+ * 这是刻意的分工：界面里最容易错的判断是「什么时候清空、什么时候覆盖」，
+ * 把它放进纯函数，就能用单测钉住，而不是靠人眼在真实点击里发现。
  */
 
 import { useState } from "react";
 
-import { collect } from "@/lib/api";
-import type { ChatEvent } from "@/lib/types";
+import { streamChat } from "@/lib/api";
+import { addUser, EMPTY_TURN, reduce, type TurnItem, type TurnState } from "@/lib/turn";
 
-interface Bubble {
-  role: "user" | "assistant";
-  text: string;
-  error?: boolean;
-}
-
-const WELCOME: Bubble = {
-  role: "assistant",
-  text: "你好，我可以查零部件、供应商和库存，也可以建采购单。写操作会先等你审批。",
-};
+const HINTS = ["哪些件低于安全库存？", "曼牌和博世的机油滤清器价格差多少？", "这个月采购总额是多少？"];
 
 export default function ChatPanel() {
-  const [bubbles, setBubbles] = useState<Bubble[]>([WELCOME]);
+  const [state, setState] = useState<TurnState>(EMPTY_TURN);
   const [draft, setDraft] = useState("");
-  const [sessionId, setSessionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function send() {
-    const message = draft.trim();
+  async function send(picked?: string) {
+    const message = (picked ?? draft).trim();
     if (!message || busy) return;
 
     setDraft("");
     setBusy(true);
-    setBubbles((current) => [...current, { role: "user", text: message }]);
-
-    const events = await collect(message, sessionId);
-    const nextSessionId = pickSessionId(events) ?? sessionId;
-    if (nextSessionId) setSessionId(nextSessionId);
-    setBubbles((current) => [...current, resultBubble(events)]);
+    setState((current) => addUser(current, message));
+    await streamChat(message, (event) => setState((current) => reduce(current, event)), {
+      sessionId: state.sessionId,
+    });
     setBusy(false);
-  }
-
-  function onKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter 发送、Shift+Enter 换行：聊天框的默认期待，别让用户去猜
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void send();
-    }
   }
 
   return (
     <section className="panel">
       <div className="messages">
-        {bubbles.map((bubble, index) => (
-          <div key={index} className={`bubble ${bubble.role}${bubble.error ? " error" : ""}`}>
-            {bubble.text}
-          </div>
+        {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
+        {state.items.map((item) => (
+          <Item key={item.id} item={item} />
         ))}
-        {busy ? <div className="bubble assistant busy">正在处理…</div> : null}
+        {busy ? (
+          <div className="status" role="status">
+            {state.phaseLabel || "正在处理"}…
+          </div>
+        ) : null}
       </div>
 
       <div className="composer">
         <textarea
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event) => {
+            // Enter 发送、Shift+Enter 换行：聊天框的默认期待，别让用户去猜
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void send();
+            }
+          }}
           placeholder="例如：哪些件低于安全库存？"
           rows={2}
           aria-label="输入问题"
@@ -83,30 +70,64 @@ export default function ChatPanel() {
   );
 }
 
-function pickSessionId(events: ChatEvent[]): string | null {
-  for (const event of events) {
-    if (event.type === "start" || event.type === "done") return event.sessionId;
-  }
-  return null;
+function Welcome({ onPick }: { onPick: (hint: string) => void }) {
+  return (
+    <div className="welcome">
+      <p>你好，我可以查零部件、供应商和库存，也可以建采购单。写操作会先等你审批。</p>
+      <div className="hints">
+        {HINTS.map((hint) => (
+          <button key={hint} type="button" className="hint" onClick={() => onPick(hint)}>
+            {hint}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
-function resultBubble(events: ChatEvent[]): Bubble {
-  const failure = events.find((event) => event.type === "error");
-  if (failure && failure.type === "error") {
-    return { role: "assistant", text: `${failure.message}${failure.hint ? `（${failure.hint}）` : ""}`, error: true };
+function Item({ item }: { item: TurnItem }) {
+  switch (item.kind) {
+    case "user":
+      return <div className="bubble user">{item.text}</div>;
+    case "assistant":
+      return (
+        <div className="bubble assistant">
+          {item.text}
+          {item.streaming ? <span className="caret" aria-hidden /> : null}
+        </div>
+      );
+    case "tool":
+      return <ToolCard item={item} />;
+    case "note":
+      return <div className="note">{item.text}</div>;
+    case "error":
+      return (
+        <div className="bubble assistant error">
+          {item.message}
+          {item.hint ? <span className="hint-line">{item.hint}</span> : null}
+        </div>
+      );
   }
+}
 
-  const done = events.find((event) => event.type === "done");
-  if (done && done.type === "done") return { role: "assistant", text: done.answer };
+function ToolCard({ item }: { item: Extract<TurnItem, { kind: "tool" }> }) {
+  const label = item.status === "running" ? "调用中" : item.status === "ok" ? "成功" : "失败";
+  return (
+    <details className={`tool ${item.status}`}>
+      <summary>
+        <span className="tool-name">{item.name}</span>
+        <span className="tool-status">{label}</span>
+      </summary>
+      <pre>{pretty(item.preview)}</pre>
+    </details>
+  );
+}
 
-  const approval = events.find((event) => event.type === "approval");
-  if (approval && approval.type === "approval") {
-    // 审批卡在「审批卡与补全表单」那一版做；现在至少把「为什么停下来」说清楚
-    return {
-      role: "assistant",
-      text: `需要你确认：${approval.reason}（审批交互待接入）`,
-    };
+/** 工具返回是紧凑 JSON（后端为省 token 压成一行）：展示时缩进一下更好读。 */
+function pretty(preview: string): string {
+  try {
+    return JSON.stringify(JSON.parse(preview), null, 2);
+  } catch {
+    return preview;
   }
-
-  return { role: "assistant", text: "这一轮没有收到回答。", error: true };
 }
