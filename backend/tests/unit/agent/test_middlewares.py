@@ -240,8 +240,8 @@ def test_no_tool_means_no_warm_memory() -> None:
 
 
 def test_middleware_order() -> None:
-    """上下文 → 预热 → 阶段 → 审批。模型第一眼要看到日期，阶段要最后观察最终状态，
-    审批最贴近工具（它要包住工具执行本身）。"""
+    """上下文 → 预热 → 阶段 → 审批 → 异常兜底。模型第一眼要看到日期，阶段要最后观察
+    最终状态，审批最贴近工具（它要包住工具执行本身），异常兜底再包一层。"""
     async def provider() -> str:
         return "事实"
 
@@ -252,6 +252,7 @@ def test_middleware_order() -> None:
         "WarmMemoryMiddleware",
         "HarnessPhaseMiddleware",
         "ApprovalMiddleware",
+        "ToolErrorMiddleware",
     ]
 
 
@@ -262,6 +263,7 @@ def test_warm_memory_is_optional() -> None:
         "ContextInjectionMiddleware",
         "HarnessPhaseMiddleware",
         "ApprovalMiddleware",
+        "ToolErrorMiddleware",
     ]
 
 
@@ -269,7 +271,7 @@ def test_review_mode_never_still_builds_phases() -> None:
     """关掉评审只影响评审，不影响阶段：进度条照样要有。"""
     config = replace(DEFAULT_CONFIG, review=ReviewPolicy(mode="never"))
 
-    assert len(build_middlewares(config)) == 3
+    assert len(build_middlewares(config)) == 4
 
 
 def test_rule_decision_skips_non_text_messages() -> None:
@@ -304,4 +306,5 @@ def test_approval_can_be_turned_off_for_embedded_use() -> None:
     assert [type(middleware).__name__ for middleware in middlewares] == [
         "ContextInjectionMiddleware",
         "HarnessPhaseMiddleware",
+        "ToolErrorMiddleware",
     ]

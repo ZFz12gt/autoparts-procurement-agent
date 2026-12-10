@@ -31,6 +31,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from ...agent.harness.router import route
+from ...agent.harness.tool_errors import track_failures
 from ...shared.errors import AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
 from ..context import AppContext, AppContextDep
@@ -231,27 +232,32 @@ async def _stream(
     buffer: list[str] = []
     tool_calls = 0
     config: RunnableConfig = {"configurable": {"thread_id": session_id}}
-    async for event in context.agent.graph.astream_events(
-        payload, config=config, version="v2"
-    ):
-        frame = _frame(event)
-        if frame is None:
-            continue
-        if isinstance(frame, tuple):  # 工具计数，不是要发出去的帧
-            tool_calls += 1
-            yield frame[0]
-        elif frame == "reset":
-            buffer.clear()
-        elif frame.startswith("token:"):
-            text = frame[len("token:") :]
-            if text:  # 空 token 不发：前端会多出一堆无意义的帧
-                buffer.append(text)
-                yield token_event(text)
-        elif frame.startswith("phase:"):
-            phase, _, label = frame[len("phase:") :].partition("|")
-            yield phase_event(phase, label or phase)
-        else:
-            yield frame
+    with track_failures() as failures:
+        async for event in context.agent.graph.astream_events(
+            payload, config=config, version="v2"
+        ):
+            frame = _frame(event)
+            if frame is None:
+                continue
+            if isinstance(frame, tuple):  # 工具计数，不是要发出去的帧
+                tool_calls += 1
+                yield frame[0]
+            elif frame == "reset":
+                buffer.clear()
+            elif frame.startswith("token:"):
+                text = frame[len("token:") :]
+                if text:  # 空 token 不发：前端会多出一堆无意义的帧
+                    buffer.append(text)
+                    yield token_event(text)
+            elif frame.startswith("phase:"):
+                phase, _, label = frame[len("phase:") :].partition("|")
+                yield phase_event(phase, label or phase)
+            else:
+                yield frame
+    # 被异常兜底接住的工具没有走正常执行路径，on_tool_end 不会触发：这里补上结束帧，
+    # 否则前端会留一张永远转圈的工具卡片。
+    for name, preview in failures:
+        yield tool_end_event(name, preview)  # preview 是失败信封，ok/errorType 从里面读
 
     turn.answer = "".join(buffer).strip()
     turn.tool_calls = tool_calls

@@ -127,11 +127,10 @@ async def test_missing_artifact_returns_a_clear_error(mcp_server: FastMCP) -> No
     assert response.json()["error"]["hint"]
 
 
-async def test_unsafe_format_is_reported_with_a_hint(mcp_server: FastMCP) -> None:
-    """模型要 PDF 时不能悄悄存成 markdown：用户必须在流里看到明确的失败与出路。
+async def test_unsafe_format_returns_a_failure_envelope(mcp_server: FastMCP) -> None:
+    """模型要 PDF 时不能悄悄存成 markdown：要在工具结果里看到失败与 hint。
 
-    （本进程自带工具的参数错误按现有约定直接抛出，由路由归一成 error 帧——
-    和 render_chart / ask_missing_fields 的行为一致。）
+    失败走信封而不是打死回合：模型读到 hint 还能换个格式再试一次（见 ToolErrorMiddleware）。
     """
     args = {**DOC_ARGS, "format": "pdf"}
     async with api(mcp_server, doc_model(args=args)) as client:
@@ -139,9 +138,14 @@ async def test_unsafe_format_is_reported_with_a_hint(mcp_server: FastMCP) -> Non
 
     assert response.status_code == 200
     events = await read_events(response)
-    failure = next(data for name, data in events if name == "error")
-    assert "格式" in failure["message"]
-    assert failure["hint"]
+    tool_end = next(data for name, data in events if name == "tool_end")
+    assert tool_end["ok"] is False
+    payload = json.loads(tool_end["preview"])
+    assert payload["error_type"] == "param"
+    assert "格式" in payload["message"]
+    assert payload["hint"]
+    # 回合照常收尾：模型还有机会换个格式重来
+    assert any(name == "done" for name, _ in events)
 
 
 @pytest.mark.parametrize("fmt", ["html", "json", "text", "csv"])

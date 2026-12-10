@@ -33,6 +33,7 @@ from .approval import ApprovalMiddleware
 from .config import HarnessConfig
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
+from .tool_errors import ToolErrorMiddleware
 
 __all__ = [
     "ContextInjectionMiddleware",
@@ -167,7 +168,11 @@ def build_middlewares(
     today: Callable[[], date] = date.today,
     approval: bool = True,
 ) -> list[AgentMiddleware]:
-    """装配中间件。**顺序即执行顺序**：上下文 → 长期记忆 → 预热 → 阶段 → 审批。"""
+    """装配中间件。**顺序即执行顺序**：上下文 → 长期记忆 → 预热 → 阶段 → 审批 → 异常兜底。
+
+    ``ToolErrorMiddleware`` 放最后：它包住的是工具执行本身，越靠内层越贴近真实调用，
+    也就能兜住前面所有中间件在工具阶段抛出的错。
+    """
     middlewares: list[AgentMiddleware] = [
         ContextInjectionMiddleware(config, today=today),
     ]
@@ -178,6 +183,7 @@ def build_middlewares(
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
     if approval:
         middlewares.append(ApprovalMiddleware())
+    middlewares.append(ToolErrorMiddleware())
     return middlewares
 
 
