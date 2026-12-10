@@ -64,6 +64,24 @@ export function resetIds(): void {
   counter = 0;
 }
 
+/**
+ * 从历史记录重建界面状态。
+ *
+ * 历史里只有用户提问和最终回答（后端不存中间的工具消息），所以恢复出来的是一条
+ * 干净的对话——这也正是下次续聊时喂给模型的东西，两边一致。
+ */
+export function fromHistory(session: {
+  id: string;
+  messages: readonly { role: "user" | "assistant"; content: string }[];
+}): TurnState {
+  const items: TurnItem[] = session.messages.map((message) =>
+    message.role === "user"
+      ? { kind: "user", id: nextId("user"), text: message.content }
+      : { kind: "assistant", id: nextId("assistant"), text: message.content, streaming: false },
+  );
+  return { ...EMPTY_TURN, items, sessionId: session.id, settled: true };
+}
+
 /** 提交审批结论：本地动作，清掉卡片并留一条记录，随后由调用方接上后续事件流。 */
 export function resolveApproval(state: TurnState, decision: "approve" | "reject"): TurnState {
   const pending = state.pendingApproval;

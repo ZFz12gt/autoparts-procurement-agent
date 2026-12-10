@@ -14,10 +14,12 @@ import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
 import PhaseBar from "@/components/PhaseBar";
 import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
 import { parseForm } from "@/lib/form";
+import type { SessionMessage } from "@/lib/history";
 import {
   addUser,
   consumeTool,
   EMPTY_TURN,
+  fromHistory,
   reduce,
   resolveApproval,
   type TurnItem,
@@ -26,8 +28,20 @@ import {
 
 const HINTS = ["哪些件低于安全库存？", "曼牌和博世的机油滤清器价格差多少？", "这个月采购总额是多少？"];
 
-export default function ChatPanel() {
-  const [state, setState] = useState<TurnState>(EMPTY_TURN);
+export default function ChatPanel({
+  initialSessionId = null,
+  initialMessages = [],
+  onTurnEnd,
+}: {
+  initialSessionId?: string | null;
+  initialMessages?: readonly SessionMessage[];
+  onTurnEnd?: () => void;
+} = {}) {
+  const [state, setState] = useState<TurnState>(() =>
+    initialMessages.length > 0 && initialSessionId
+      ? fromHistory({ id: initialSessionId, messages: initialMessages })
+      : { ...EMPTY_TURN, sessionId: initialSessionId },
+  );
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -40,6 +54,7 @@ export default function ChatPanel() {
     setState((current) => addUser(current, message));
     await streamChat(message, dispatchEvent, { sessionId: state.sessionId });
     setBusy(false);
+    onTurnEnd?.();
   }
 
   function dispatchEvent(event: Parameters<typeof reduce>[1]) {
@@ -54,6 +69,7 @@ export default function ChatPanel() {
     setState((current) => resolveApproval(current, decision));
     await submitApproval(state.sessionId, pending.approvalId, decision, dispatchEvent);
     setBusy(false);
+    onTurnEnd?.();
   }
 
   return (

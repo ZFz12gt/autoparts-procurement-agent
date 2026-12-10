@@ -479,3 +479,146 @@ body {
   color: var(--danger);
   font-size: 12px;
 }
+
+/* ---------- 工作台布局：左历史 + 右对话 ---------- */
+.workspace {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 780px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    max-height: 260px;
+  }
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  max-height: 72vh;
+  overflow: hidden;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+}
+
+.search {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0f1218;
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.session-list {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session {
+  display: flex;
+  align-items: stretch;
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+
+.session:hover {
+  background: #1b2029;
+}
+
+.session.current {
+  border-color: var(--accent);
+  background: #16202f;
+}
+
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-title {
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.session-delete {
+  width: 28px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.session-delete:hover {
+  color: var(--danger);
+  background: #241a1a;
+}
+
+.sidebar-empty,
+.sidebar-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.sidebar-error {
+  color: var(--danger);
+}
+
+.ghost {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.small {
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+
+.refresh {
+  align-self: flex-start;
+}

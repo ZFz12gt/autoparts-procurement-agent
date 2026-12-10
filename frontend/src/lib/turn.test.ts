@@ -6,6 +6,7 @@ import {
   reduce,
   resetIds,
   consumeTool,
+  fromHistory,
   resolveApproval,
   type TurnItem,
 } from "./turn";
@@ -242,6 +243,30 @@ describe("收尾", () => {
 
     expect(state.settled).toBe(true);
     expect(texts(state.items)).toContain("等待审批：创建采购订单");
+  });
+});
+
+describe("从历史重建", () => {
+  it("用户与助手消息按顺序还原，且已定稿", () => {
+    const state = fromHistory({
+      id: "s1",
+      messages: [
+        { role: "user", content: "查低库存" },
+        { role: "assistant", content: "3 条" },
+      ],
+    });
+
+    expect(texts(state.items)).toEqual(["查低库存", "3 条"]);
+    expect(state.items.every((item) => item.kind !== "assistant" || !item.streaming)).toBe(true);
+    expect(state.sessionId).toBe("s1");
+    expect(state.settled).toBe(true);
+  });
+
+  it("空历史得到一个可继续的会话", () => {
+    const state = fromHistory({ id: "s2", messages: [] });
+
+    expect(state.items).toEqual([]);
+    expect(state.sessionId).toBe("s2");
   });
 });
 
