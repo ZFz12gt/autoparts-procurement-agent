@@ -86,7 +86,7 @@
 
 ## Phase 8 · 交付
 
-- [ ] **C47** `test(e2e): 三个端到端场景`
+- [x] **C47** `test(e2e): 三个端到端场景`
 - [ ] **C48** `docs: README 与架构图`
 - [ ] **C49** `chore: docker-compose 一键启动`
 
