@@ -38,6 +38,7 @@ from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, sandbox_tool
 from ..agent.skills import build_skill_tool, index_prompt, load_skills
 from ..agent.subagents import build_delegate_tool
+from ..agent.web import web_tools
 from ..infrastructure.mongo import MongoStores, open_mongo
 from ..settings import Settings, get_settings
 from ..shared.errors import ConfigError, InfrastructureError
@@ -152,6 +153,9 @@ def create_app(
                 # 计划与待办：写进图状态，前端读 state 里的 todos 渲染进度
                 todo_tool(),
             ]
+            if resolved.web_tools_enabled:
+                # 默认关闭：外部网络是新的故障源与合规面，要用就显式打开
+                extras.extend(web_tools())
             if skills:
                 extras.append(build_skill_tool(skills))
             if resolved.sandbox_enabled:

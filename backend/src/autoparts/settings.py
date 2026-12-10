@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     sandbox_image: str = "python:3.13-slim"
     sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
 
+    # ---------- 联网工具 ----------
+    #: 默认关闭：外部请求是新的故障源与合规面（内网出口、数据外发）。
+    web_tools_enabled: bool = False
+
     # ---------- 持久化 ----------
     # 留空 = 只用内存（重启即丢）。填了就连 MongoDB；连不上默认启动失败，
     # 见 STORAGE_ALLOW_LOCAL_FALLBACK 的那条注释。
@@ -152,6 +156,7 @@ class Settings(BaseSettings):
             "mongo_db": self.mongo_db if self.mongo_uri else None,
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,
+            "web_tools_enabled": self.web_tools_enabled,
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
         }
