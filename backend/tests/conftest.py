@@ -1,10 +1,13 @@
-"""工具层集成测试夹具。
+"""跨层测试共享夹具。
 
 链路是真实的：MCP Client → 工具函数 → 信封 → 仓储 → AST 传输 → 假 ERP。
 只有两处是替身：网络（httpx ASGITransport，进程内直连）和数据库（内存 store）。
 
 不 mock 仓储的理由：工具层最容易出的错是「字段名对不上」「分页参数传错」「错误类型
 归错类」——这三类只有走完整链路才暴露。mock 掉仓储之后，测试全绿而线上全红。
+
+放在 tests/ 根目录是因为 integration（行为）和 contract（契约）两层都要用它：
+契约测试要的正是「所有工具走同一条链路、返回同一种信封」。
 """
 
 from __future__ import annotations
@@ -50,8 +53,20 @@ class McpSession:
         assert payload["hint"], "失败信封必须带 hint，否则模型只会原样重试"
         return payload
 
+    async def tools(self) -> list[Any]:
+        """工具清单（含描述与参数 schema）。契约测试要看的就是这些。"""
+        return list(await self._client.list_tools())
+
     async def tool_names(self) -> list[str]:
-        return [tool.name for tool in await self._client.list_tools()]
+        return [tool.name for tool in await self.tools()]
+
+    async def schema(self, tool_name: str) -> dict[str, Any]:
+        tool = next(item for item in await self.tools() if item.name == tool_name)
+        return getattr(tool, "input_schema", None) or tool.inputSchema
+
+    async def raw(self, tool: str, **arguments: Any) -> Any:
+        """不解析信封的裸调用，用于验证协议层行为（如缺参数被框架拒绝）。"""
+        return await self._client.call_tool(tool, arguments, raise_on_error=False)
 
 
 @pytest.fixture
