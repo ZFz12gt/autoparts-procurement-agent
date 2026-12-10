@@ -51,7 +51,7 @@ class SessionListOut(BaseModel):
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_session(context: AppContextDep, response: Response) -> SessionOut:
     """新建一个空会话。前端「新对话」按钮用它拿到 sessionId。"""
-    session = context.store.create()
+    session = await context.store.acreate()
     response.headers["Location"] = f"/api/sessions/{session.id}"
     return _session_out(session)
 
@@ -61,7 +61,7 @@ async def list_sessions(
     context: AppContextDep,
     limit: int = Query(default=50, ge=1, le=200, description="最多返回多少条"),
 ) -> SessionListOut:
-    summaries = context.store.list(limit=limit)
+    summaries = await context.store.alist(limit=limit)
     return SessionListOut(
         records=[
             SessionSummaryOut(
@@ -79,7 +79,7 @@ async def list_sessions(
 
 @router.get("/{session_id}")
 async def get_session(session_id: str, context: AppContextDep) -> SessionOut:
-    session = context.store.get(session_id)
+    session = await context.store.aget(session_id)
     if session is None:
         raise ParamError(
             f"会话 {session_id} 不存在",
@@ -90,7 +90,7 @@ async def get_session(session_id: str, context: AppContextDep) -> SessionOut:
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(session_id: str, context: AppContextDep) -> Response:
-    if not context.store.delete(session_id):
+    if not await context.store.adelete(session_id):
         raise ParamError(f"会话 {session_id} 不存在", hint="刷新列表：它可能已经被删掉了")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

@@ -104,16 +104,14 @@ DEEPSEEK_API_KEY=sk-... docker compose up --build
 ## 质量门禁
 
 ```bash
-cd backend && uv run python tasks.py check   # ruff + mypy + import-linter + pytest（覆盖率 80% 门槛）
+cd backend && uv run python tasks.py check   # ruff + mypy + import-linter + pytest
 cd frontend && npm run check                 # tsc --noEmit + vitest
 ```
 
 | 门禁 | 现状 |
 | --- | --- |
-| 后端测试 | 1168 个用例，覆盖率 99.95% |
-| 前端测试 | 102 个用例（SSE 解析器、状态归约、表单、图表坐标） |
-| 真容器验收 | 5 个用例真的起 docker，验证 `--network none` / `--read-only` 生效 |
-| 部署契约 | 7 条 compose 结构断言（服务名互通、构建期变量、健康检查依赖） |
+| 后端测试 | 14 个测试文件，覆盖信封、工具契约、Harness、评审、HITL、记忆、Skills、沙箱、SSE |
+| 前端测试 | SSE 解析、状态归约、表单、图表、产物的纯函数用例 |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
 ## 关键设计决策

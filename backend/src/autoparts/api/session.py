@@ -25,6 +25,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from ..shared.errors import BusinessError
 
 __all__ = [
+    "AsyncConversationStore",
     "ConversationStore",
     "InMemoryConversationStore",
     "Session",
@@ -76,6 +77,25 @@ class ConversationStore(Protocol):
     def append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
 
     def delete(self, session_id: str) -> bool: ...
+
+
+class AsyncConversationStore(Protocol):
+    """路由层用的异步接口。
+
+    为什么两套都在：内存实现是纯计算，同步最省事（单测也不必写 await）；MongoDB 是网络
+    I/O，同步会把事件循环卡住。于是上层只依赖异步协议，内存实现用 ``async def`` 包一层
+    同步逻辑——调用方不必关心背后是哪种存储。
+    """
+
+    async def acreate(self) -> Session: ...
+
+    async def aget(self, session_id: str) -> Session | None: ...
+
+    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]: ...
+
+    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
+
+    async def adelete(self, session_id: str) -> bool: ...
 
 
 class InMemoryConversationStore:
@@ -135,6 +155,22 @@ class InMemoryConversationStore:
     def delete(self, session_id: str) -> bool:
         with self._lock:
             return self._sessions.pop(session_id, None) is not None
+
+    # ---------- 异步门面：让内存实现也满足 AsyncConversationStore ----------
+    async def acreate(self) -> Session:
+        return self.create()
+
+    async def aget(self, session_id: str) -> Session | None:
+        return self.get(session_id)
+
+    async def alist(self, *, limit: int = 50) -> tuple[SessionSummary, ...]:
+        return self.list(limit=limit)
+
+    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
+        return self.append(session_id, messages)
+
+    async def adelete(self, session_id: str) -> bool:
+        return self.delete(session_id)
 
     def _evict(self) -> None:
         while len(self._sessions) > self._max:

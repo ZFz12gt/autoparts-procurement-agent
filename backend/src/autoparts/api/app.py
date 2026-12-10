@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import cast
 
 from fastapi import FastAPI
 from langchain_core.language_models import BaseChatModel
@@ -44,7 +45,7 @@ from .context import AppContext
 from .errors import install_error_handlers
 from .routers import artifacts as artifacts_router
 from .routers import chat, health, history
-from .session import ConversationStore, InMemoryConversationStore
+from .session import AsyncConversationStore, ConversationStore, InMemoryConversationStore
 
 __all__ = ["create_app"]
 
@@ -55,6 +56,14 @@ def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
 
 
 logger = get_logger(__name__)
+
+
+def _as_async_store(store: ConversationStore | AsyncConversationStore) -> AsyncConversationStore:
+    """注入同步存储时包一层。测试常传 ``InMemoryConversationStore``，它两套接口都有，
+    但类型上仍是两个协议，这里收口，免得每个调用点都写 isinstance。"""
+    if isinstance(store, InMemoryConversationStore):
+        return store
+    return cast(AsyncConversationStore, store)
 
 
 def _make_reviewer(harness: HarnessConfig, settings: Settings) -> ReviewGate:
@@ -75,7 +84,7 @@ def _make_reviewer(harness: HarnessConfig, settings: Settings) -> ReviewGate:
 def create_app(
     *,
     tool_source: MCPSource | None = None,
-    store: ConversationStore | None = None,
+    store: ConversationStore | AsyncConversationStore | None = None,
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
 ) -> FastAPI:
@@ -157,7 +166,7 @@ def create_app(
             app.state.context = AppContext(
                 tools=tuple(tools),
                 prompt=prompt,
-                store=store or InMemoryConversationStore(),
+                store=_as_async_store(store) if store is not None else InMemoryConversationStore(),
                 agent=agent,
                 harness=harness,
                 memory=memory,

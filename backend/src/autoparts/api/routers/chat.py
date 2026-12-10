@@ -77,13 +77,13 @@ class ApprovalVote(BaseModel):
 @router.post("/chat")
 async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingResponse:
     """跑一个回合，以 SSE 返回。错误也在流里（流开始后改不了状态码）。"""
-    session = context.store.get(payload.session_id) if payload.session_id else None
+    session = await context.store.aget(payload.session_id) if payload.session_id else None
     if payload.session_id and session is None:
         raise BusinessError(
             f"会话 {payload.session_id} 不存在",
             hint="会话可能已过期；不带 sessionId 重新开一个",
         )
-    current = session or context.store.create()
+    current = session or await context.store.acreate()
     if await _pending_of(context, current.id) is not None:
         raise BusinessError(
             "上一轮操作还在等待审批",
@@ -100,7 +100,7 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
 @router.post("/chat/approval")
 async def approval(payload: ApprovalVote, context: AppContextDep) -> StreamingResponse:
     """批准/拒绝后继续同一回合。校验 approvalId，防止重复提交或旧页面误批。"""
-    if context.store.get(payload.session_id) is None:
+    if await context.store.aget(payload.session_id) is None:
         raise BusinessError(
             f"会话 {payload.session_id} 不存在", hint="重新发起一次对话；审批状态不会跨会话保留"
         )
@@ -158,7 +158,7 @@ async def _turn(
 
             if turn.pending is not None:
                 # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了
-                context.store.append(session_id, [HumanMessage(message)])
+                await context.store.aappend(session_id, [HumanMessage(message)])
                 yield approval_event(turn.pending)
                 return
             if not turn.answer:
@@ -193,7 +193,7 @@ async def _turn(
         yield _crashed()
         return
 
-    context.store.append(session_id, [HumanMessage(message), AIMessage(turn.answer)])
+    await context.store.aappend(session_id, [HumanMessage(message), AIMessage(turn.answer)])
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -220,7 +220,7 @@ async def _resume(context: AppContext, session_id: str, decision: str) -> AsyncI
         yield _crashed()
         return
 
-    context.store.append(session_id, [AIMessage(turn.answer)])
+    await context.store.aappend(session_id, [AIMessage(turn.answer)])
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 

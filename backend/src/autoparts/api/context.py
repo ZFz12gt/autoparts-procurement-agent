@@ -23,7 +23,7 @@ from ..agent.memory import MemoryStore
 from ..agent.runtime import AgentRuntime
 from ..agent.skills import Skill
 from ..shared.errors import InfrastructureError
-from .session import ConversationStore
+from .session import AsyncConversationStore
 
 __all__ = ["AppContext", "get_context"]
 
@@ -34,7 +34,7 @@ class AppContext:
 
     tools: tuple[BaseTool, ...]
     prompt: str
-    store: ConversationStore
+    store: AsyncConversationStore
     agent: AgentRuntime
     harness: HarnessConfig
     memory: MemoryStore
