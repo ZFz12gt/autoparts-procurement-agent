@@ -26,7 +26,7 @@ from ..settings import Settings, get_settings
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
 from .errors import install_error_handlers
-from .routers import chat, health
+from .routers import chat, health, history
 from .session import ConversationStore, InMemoryConversationStore
 
 __all__ = ["create_app"]
@@ -84,4 +84,5 @@ def create_app(
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(chat.router)
+    app.include_router(history.router)
     return app
