@@ -21,6 +21,8 @@ COPY src ./src
 COPY harness.yaml ./
 COPY prompts ./prompts
 COPY skills ./skills
+# 沙箱的 seccomp 允许表：不拷进去，容器里的沙箱就只能用 Docker 默认档
+COPY config ./config
 
 RUN uv sync --frozen --no-dev \
     && useradd --create-home --uid 10001 app \

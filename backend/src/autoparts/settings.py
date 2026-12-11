@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     #: 预热容器数。0 = 每次新起一个容器（慢但简单）；>0 则复用空转容器
     sandbox_pool_size: int = Field(default=0, ge=0, le=8)
+    #: 关掉它要显式写 False：Docker 默认档允许 ptrace 等一批沙箱用不到的系统调用。
+    sandbox_seccomp: bool = True
+    #: 不给就用随仓库发布的那份允许表（backend/config/sandbox-seccomp.json）。
+    sandbox_seccomp_profile: Path | None = None
 
     # ---------- 联网工具 ----------
     #: 默认关闭：外部请求是新的故障源与合规面（内网出口、数据外发）。
@@ -162,6 +166,7 @@ class Settings(BaseSettings):
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,
             "sandbox_pool_size": self.sandbox_pool_size,
+            "sandbox_seccomp": self.sandbox_seccomp,
             "web_tools_enabled": self.web_tools_enabled,
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,

@@ -369,3 +369,35 @@ async def test_tool_saves_files_into_the_artifact_store() -> None:
 
     assert "产物已保存" in output
     assert [item.filename for item in store.list()] == ["result.csv"]
+
+
+# ---------------------------------------------------------------- seccomp
+
+
+def test_seccomp_profile_is_bound_by_default() -> None:
+    """默认就该带上：Docker 自带档允许 ptrace 这类沙箱根本用不到的系统调用。"""
+    argv = DockerSandbox().argv()
+
+    assert "--security-opt" in argv
+    bound = [item for item in argv if item.startswith("seccomp=")]
+    assert bound and bound[0].endswith("sandbox-seccomp.json")
+
+
+def test_seccomp_can_be_turned_off(tmp_path: Path) -> None:
+    assert not [item for item in DockerSandbox(seccomp=None).argv() if "seccomp=" in item]
+
+
+def test_a_missing_profile_is_skipped_not_fatal(tmp_path: Path) -> None:
+    """只装了 wheel 的环境没有这份配置：退回 Docker 默认档，而不是让沙箱起不来。"""
+    argv = DockerSandbox(seccomp=tmp_path / "gone.json").argv()
+
+    assert not [item for item in argv if "seccomp=" in item]
+
+
+def test_an_explicit_profile_is_used_as_given(tmp_path: Path) -> None:
+    profile = tmp_path / "custom.json"
+    profile.write_text("{}", encoding="utf-8")
+
+    argv = DockerSandbox(seccomp=profile).argv()
+
+    assert f"seccomp={profile}" in argv

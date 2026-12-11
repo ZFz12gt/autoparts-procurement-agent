@@ -26,12 +26,13 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
 from ..shared.errors import BusinessError, InfrastructureError
 from ..shared.log import get_logger
 from .request_scope import ANONYMOUS, current_user
+from .sandbox import SECCOMP_PROFILE, SandboxResult, check_code, lockdown_args
 from .sandbox import Runner as Runner
-from .sandbox import SandboxResult, check_code, lockdown_args
 
 __all__ = ["ContainerState", "PooledContainer", "SandboxPool"]
 
@@ -81,6 +82,7 @@ class SandboxPool:
         size: int = DEFAULT_POOL_SIZE,
         max_uses: int = DEFAULT_MAX_USES,
         name_prefix: str = "autoparts-sandbox",
+        seccomp: Path | None = SECCOMP_PROFILE,
     ) -> None:
         self._image = image
         self._timeout = timeout
@@ -88,6 +90,7 @@ class SandboxPool:
         self._size = max(size, 1)
         self._max_uses = max(max_uses, 1)
         self._prefix = name_prefix
+        self._seccomp = seccomp
         # 按用户分桶：复用的 /tmp 里的残留可能被技能脚本读到（模型代码被白名单挡了，
         # 技能脚本没有），所以不同用户不共用容器。
         self._by_user: dict[str, list[PooledContainer]] = {}
@@ -200,7 +203,7 @@ class SandboxPool:
         self._bucket(user).append(container)
         argv = [
             "docker", "run", "--detach", "--rm", "--name", container.name,
-            *lockdown_args(), self._image, "sleep", str(IDLE_SECONDS),
+            *lockdown_args(seccomp=self._seccomp), self._image, "sleep", str(IDLE_SECONDS),
         ]
         try:
             code_, out, err = await self._runner(argv, "", self._timeout * 2)

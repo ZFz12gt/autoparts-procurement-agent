@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import cast
 
 from fastapi import FastAPI
@@ -37,7 +38,13 @@ from ..agent.mcp_tools import MCPSource, open_tools_or_empty
 from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
-from ..agent.sandbox import DockerSandbox, Runner, _run_process, sandbox_tool
+from ..agent.sandbox import (
+    SECCOMP_PROFILE,
+    DockerSandbox,
+    Runner,
+    _run_process,
+    sandbox_tool,
+)
 from ..agent.sandbox_files import sandbox_file_tools
 from ..agent.sandbox_pool import SandboxPool
 from ..agent.skills import SkillRun, index_prompt, load_skills, skill_tools
@@ -66,6 +73,13 @@ def _find(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
 logger = get_logger(__name__)
 
 
+def _seccomp(settings: Settings) -> Path | None:
+    """给沙箱绑哪份 seccomp 允许表。``sandbox_seccomp=False`` 时返回 None（用 Docker 默认档）。"""
+    if not settings.sandbox_seccomp:
+        return None
+    return settings.sandbox_seccomp_profile
+
+
 def _sandbox_executor(
     settings: Settings, *, runner: Runner = _run_process
 ) -> DockerSandbox | SandboxPool | None:
@@ -78,11 +92,13 @@ def _sandbox_executor(
             timeout=settings.sandbox_timeout_seconds,
             runner=runner,
             size=settings.sandbox_pool_size,
+            seccomp=_seccomp(settings) or SECCOMP_PROFILE,
         )
     return DockerSandbox(
         image=settings.sandbox_image,
         timeout=settings.sandbox_timeout_seconds,
         runner=runner,
+        seccomp=_seccomp(settings) or SECCOMP_PROFILE,
     )
 
 
@@ -98,12 +114,15 @@ def _skill_runner(
         return None
 
     plain = DockerSandbox(
-        image=settings.sandbox_image, timeout=settings.sandbox_timeout_seconds
+        image=settings.sandbox_image,
+        timeout=settings.sandbox_timeout_seconds,
+        seccomp=_seccomp(settings) or SECCOMP_PROFILE,
     )
     online = DockerSandbox(
         image=settings.sandbox_image,
         timeout=settings.sandbox_timeout_seconds,
         network=True,
+        seccomp=_seccomp(settings) or SECCOMP_PROFILE,
     )
 
     async def _run(run: SkillRun) -> tuple[int, str]:

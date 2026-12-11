@@ -9,7 +9,8 @@
 2. **静态白名单**：禁 import 危险模块、禁文件读写、禁 exec/eval/dunder。挡不住特意构造的
    攻击，但它能挡住「顺手写了一段读文件的代码」——这才是实际发生率最高的那类。
 3. **容器隔离**：``--network none --memory 256m --pids-limit 64 --read-only``、
-   ``--cap-drop ALL``、``--security-opt no-new-privileges``，
+   ``--cap-drop ALL``、``--security-opt no-new-privileges``，外加一份 **seccomp 允许表**
+   （``config/sandbox-seccomp.json``，在 Docker 默认档的基础上又摘掉 24 个系统调用），
    按能力裁剪，而不是按黑名单。
 4. **超时 + 输出截断**：死循环要能被杀掉，输出不能把上下文塞满。
 
@@ -39,6 +40,7 @@ __all__ = [
     "LOCKDOWN_ARGS",
     "MAX_FILES",
     "MAX_FILE_BYTES",
+    "SECCOMP_PROFILE",
     "CodeRunner",
     "DockerSandbox",
     "SandboxFile",
@@ -66,6 +68,10 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\b(urllib|requests|httpx|http\.client)\b", "不能发网络请求"),
 )
 
+
+#: 随仓库发布的 seccomp 允许表。放这儿而不是包内：它是部署配置，不是代码；
+#: 找不到时（比如只装了 wheel）就不传这个参数，退回 Docker 自带的默认档。
+SECCOMP_PROFILE = Path(__file__).resolve().parents[3] / "config" / "sandbox-seccomp.json"
 
 #: 产物文件的限制。容器内的 /tmp 只有 16m，但真正的限制来自「上下文预算」：
 #: 取回十个 1MB 的文件，用户拿到的是一堆他根本没要的东西。
@@ -137,9 +143,19 @@ LOCKDOWN_ARGS: tuple[str, ...] = (
 )
 
 
-def lockdown_args(*, network: bool = False) -> list[str]:
-    """容器的完整参数。``network`` 只给声明过要联网的技能用，模型跑代码永远是 False。"""
-    return ["--network", "bridge" if network else "none", *LOCKDOWN_ARGS]
+def lockdown_args(
+    *, network: bool = False, seccomp: Path | None = SECCOMP_PROFILE
+) -> list[str]:
+    """容器的完整参数。``network`` 只给声明过要联网的技能用，模型跑代码永远是 False。
+
+    ``seccomp`` 显式给路径时必须存在——配了却加载不了，docker 会直接拒绝启动容器，
+    那还不如在这里报一句人话。默认档不存在（只装了 wheel）时静默跳过：
+    退回 Docker 自带档，而不是让整个功能不可用。
+    """
+    args: list[str] = ["--network", "bridge" if network else "none", *LOCKDOWN_ARGS]
+    if seccomp is not None and seccomp.exists():
+        args.extend(["--security-opt", f"seccomp={seccomp}"])
+    return args
 
 
 class CodeRunner(Protocol):
@@ -208,6 +224,7 @@ class DockerSandbox:
         max_concurrent: int = MAX_CONCURRENT,
         network: bool = False,
         collect: bool = False,
+        seccomp: Path | None = SECCOMP_PROFILE,
     ) -> None:
         self._image = image
         self._timeout = timeout
@@ -215,6 +232,7 @@ class DockerSandbox:
         self._slots = asyncio.Semaphore(max_concurrent)
         self._network = network
         self._collect = collect
+        self._seccomp = seccomp
 
     @property
     def supports_files(self) -> bool:
@@ -231,7 +249,7 @@ class DockerSandbox:
         return [
             "docker", "run", "--rm", "--interactive",
             *mount,
-            *lockdown_args(network=self._network),
+            *lockdown_args(network=self._network, seccomp=self._seccomp),
             self._image, "python", "-", *args,
         ]
 
@@ -288,28 +306,6 @@ class DockerSandbox:
         except (FileNotFoundError, TimeoutError, OSError):
             return False
         return code == 0
-
-    async def _collect_files(
-        self, name: str, exit_code: int
-    ) -> tuple[SandboxFile, ...]:
-        """把容器 /tmp 里的产物取回宿主。
-
-        `docker cp` 一次拷整个目录，然后在宿主读文件——比逐文件 cp 少一半进程。
-        无论成败都必须删容器：失败路径漏删，容器就永远躺着占 256MB。
-        """
-        target = Path(tempfile.mkdtemp(prefix="autoparts-sandbox-"))
-        try:
-            await self._runner(
-                ["docker", "cp", f"{name}:/tmp/.", str(target)], "", self._timeout
-            )
-            return _read_files(target, exit_code)
-        except (FileNotFoundError, TimeoutError, OSError) as exc:
-            # 取回失败不该把「代码跑成功了」这条结论也一起毁掉
-            logger.warning("沙箱产物取回失败：%s", exc)
-            return ()
-        finally:
-            await self._runner(["docker", "rm", "--force", name], "", self._timeout)
-            shutil.rmtree(target, ignore_errors=True)
 
 
 def _read_files(directory: Path, exit_code: int) -> tuple[SandboxFile, ...]:

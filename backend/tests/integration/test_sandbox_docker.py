@@ -162,3 +162,50 @@ async def test_users_do_not_share_containers() -> None:
     names = sorted(item.name for item in pool.snapshot())
     assert len(names) == 2  # alice 一个、bob 一个，且 alice 复用了自己的
     await pool.close()
+
+
+# ---------------------------------------------------------------- seccomp
+
+
+PTRACE_PROBE = """
+import ctypes, os
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+libc.ptrace.restype = ctypes.c_long
+r = libc.ptrace(ctypes.c_long(0), ctypes.c_long(0), None, None)
+print("ALLOWED" if r == 0 else os.strerror(ctypes.get_errno()))
+"""
+
+
+async def test_seccomp_blocks_ptrace_but_not_arithmetic() -> None:
+    """绑的档必须两件事同时成立：危险的被拒、正常算账照跑。
+
+    只验「被拒」会漏掉「档写太严，python 根本起不来」——那种沙箱上线即全挂。
+    """
+    sandbox = _sandbox()
+
+    code, out, err = await _run_process(sandbox.argv(), PTRACE_PROBE, 60)
+    assert code == 0, err
+    assert out.strip() == "Operation not permitted"
+
+    result = await sandbox.run("import math\nprint(math.sqrt(49))")
+    assert result.stdout.strip() == "7.0"
+
+
+async def test_pool_containers_carry_the_seccomp_profile() -> None:
+    """预热池是另一条启动路径，漏传就等于池子里的容器少一层限制。"""
+    pool = _pool(size=1)
+    await pool.warm()
+    name = pool.snapshot()[0].name
+    out = await asyncio.to_thread(
+        subprocess.run,
+        ["docker", "inspect", "--format", "{{json .HostConfig.SecurityOpt}}", name],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    await pool.close()
+
+    # docker CLI 会把档案内容整个内联进 API 请求，所以 inspect 里看到的是 JSON 明文，
+    # 不是路径——这反而更好：能直接确认「绑的是我们这份，不是 builtin」
+    assert "seccomp=" in out.stdout
+    assert "SCMP_ACT_ERRNO" in out.stdout
