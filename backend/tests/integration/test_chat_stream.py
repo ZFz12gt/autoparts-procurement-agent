@@ -11,6 +11,7 @@ phase 事件、thinking 与 tool_* 的镜像事件是几条独立的流：进度
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -437,3 +438,94 @@ async def test_caller_rubric_forces_a_review_even_for_a_greeting(
     review = [data for name, data in events if name == "review"]
     assert review and review[0]["verdict"] == "satisfied"
     assert "1. 必须先打招呼" in grader.prompts[0]
+
+
+class SlowModel(ScriptedChatModel):
+    """每轮慢一点，好让「并发两轮」真的重叠起来。"""
+
+    delay: float = 0.05
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        await asyncio.sleep(self.delay)
+        async for chunk in super()._astream(messages, stop, run_manager, **kwargs):
+            yield chunk
+
+
+class FlakyModel(ScriptedChatModel):
+    """第一次调用就炸，之后正常：用来验「崩掉的回合也把回合锁放掉」。"""
+
+    boom: bool = True
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        if self.boom:
+            self.boom = False
+            raise RuntimeError("第一次必炸")
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+async def post_turn(
+    client: httpx.AsyncClient, message: str, *, session_id: str | None = None
+) -> tuple[list[tuple[str, dict[str, Any]]], str]:
+    """发一句、读完整个流，返回 (事件, sessionId)。"""
+    payload: dict[str, Any] = {"message": message, "user_id": "u1"}
+    if session_id is not None:
+        payload["session_id"] = session_id
+    async with client.stream("POST", "/api/chat", json=payload) as response:
+        events = await read_events(response)
+    return events, events[0][1]["sessionId"]
+
+
+async def test_concurrent_turns_of_one_user_see_the_previous_answer(
+    mcp_server: FastMCP,
+) -> None:
+    """同一用户并发两轮：后一轮的上下文里必须有前一轮刚写回去的答案。
+
+    没有回合锁时，两轮都在「上一轮写回历史之前」读到同一份快照，
+    于是第三问的输入里看不见第二答——用户看到的是「它忘了我刚说过什么」。
+    """
+    model = SlowModel(
+        responses=[
+            AIMessage(content="第一次的答案"),
+            AIMessage(content="第二次的答案"),
+        ]
+    )
+    async with chat_client(mcp_server, model) as client:
+        _, session_id = await post_turn(client, "第一个问题")
+        # 先起第二轮，等它进到持锁状态再起第三轮：两个请求真的重叠
+        second = asyncio.create_task(post_turn(client, "第二个问题", session_id=session_id))
+        await asyncio.sleep(0.01)
+        third = asyncio.create_task(post_turn(client, "第三个问题", session_id=session_id))
+        (second_events, _), (third_events, _) = await asyncio.gather(second, third)
+
+    assert names(second_events)[-1] == "done"
+    assert names(third_events)[-1] == "done"
+    # 第三轮是最后执行的那一轮，它的输入里必须同时有第一答和第二答
+    third_input = "".join(str(getattr(message, "content", "")) for message in model.calls[-1])
+    assert "第一次的答案" in third_input
+    assert "第二次的答案" in third_input
+
+
+async def test_a_crashed_turn_releases_the_turn_lock(mcp_server: FastMCP) -> None:
+    """崩掉的回合不释放锁，这个用户后面的提问就会一直排队。"""
+    model = FlakyModel(responses=[AIMessage(content="好了")])
+    async with chat_client(mcp_server, model) as client:
+        first, session_id = await post_turn(client, "第一个问题")
+        # 5 秒还没动静就是锁泄漏了——宁可让测试红，也不要静默挂住
+        second, _ = await asyncio.wait_for(
+            post_turn(client, "第二个问题", session_id=session_id), timeout=5
+        )
+
+    assert names(first) == ["start", "error"]
+    assert names(second)[-1] == "done"

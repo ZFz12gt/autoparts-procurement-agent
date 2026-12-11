@@ -144,13 +144,13 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
             "上一轮操作还在等待审批",
             hint="先调用 POST /api/chat/approval 批准或拒绝，再继续对话",
         )
-    history = list(current.messages)
+    # 历史不在这里读：它必须和「写回历史」在同一个临界区里，
+    # 否则并发两轮里后一轮拿到的是前一轮还没写回去的旧快照。
     return StreamingResponse(
         _turn(
             context,
             current.id,
             payload.message.strip(),
-            history,
             user_id=current.user_id,
             rubric=payload.review_rubric,
         ),
@@ -280,26 +280,40 @@ async def _turn(
     context: AppContext,
     session_id: str,
     message: str,
-    history: list[Any],
     *,
     user_id: str | None = None,
     rubric: str | None = None,
 ) -> AsyncIterator[str]:
     # 沙箱按用户分桶，工具只读 ContextVar——模型改不了自己的身份
     with use_user(user_id):
-        async for frame in _turn_locked(context, session_id, message, history, rubric=rubric):
-            yield frame
+        # 同一用户一次只跑一轮：临界区包含「读历史」和「写回历史」，
+        # 否则并发两轮里后一轮拿到的是前一轮还没写回去的旧历史。
+        async with context.turn_locks.hold(user_id):
+            async for frame in _turn_locked(context, session_id, message, rubric=rubric):
+                yield frame
 
 
 async def _turn_locked(
     context: AppContext,
     session_id: str,
     message: str,
-    history: list[Any],
     *,
     rubric: str | None = None,
 ) -> AsyncIterator[str]:
+    """回合主体。历史在**持锁之后**才读，这是互斥的一半意义所在。"""
+    session = await context.store.aget(session_id)
+    history: list[Any] = list(session.messages) if session is not None else []
     yield start_event(session_id)
+    # 排队期间上一轮可能停在了审批上：路由层已经拦过一次，但那次可能早于前一轮落库。
+    # 这时响应头已发出去，改不了状态码，只能给一帧 error。
+    if await _pending_of(context, session_id) is not None:
+        yield error_event(
+            BusinessError(
+                "上一轮操作还在等待审批",
+                hint="先调用 POST /api/chat/approval 批准或拒绝，再继续对话",
+            )
+        )
+        return
     decision = await route_async(message, context.harness, context.classifier)
     standard = (rubric or "").strip() or None
     messages: list[Any] = [*history, HumanMessage(message)]
@@ -436,8 +450,10 @@ async def _resume(
     """从断点继续。恢复后**不再评审**：这一轮的主体已经在审批前跑完了，
     再打回会变成「批了又重做」，与用户的确认动作冲突。"""
     with use_user(user_id):
-        async for frame in _resume_locked(context, session_id, decision, arguments):
-            yield frame
+        # 恢复也在同一个临界区里：它继续的是同一轮的图执行，不能和新的回合并发
+        async with context.turn_locks.hold(user_id):
+            async for frame in _resume_locked(context, session_id, decision, arguments):
+                yield frame
 
 
 async def _resume_locked(
@@ -504,8 +520,9 @@ async def _resume_data(
     恢复后同样**不再评审**：用户刚亲手填过字段，再打回重做等于说他填错了。
     """
     with use_user(user_id):
-        async for frame in _resume_data_locked(context, session_id, data):
-            yield frame
+        async with context.turn_locks.hold(user_id):
+            async for frame in _resume_data_locked(context, session_id, data):
+                yield frame
 
 
 async def _resume_data_locked(

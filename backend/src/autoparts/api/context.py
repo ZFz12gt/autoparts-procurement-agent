@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -26,6 +26,7 @@ from ..agent.skills import Skill
 from ..agent.tracing import TraceStore
 from ..shared.errors import InfrastructureError
 from .session import AsyncConversationStore
+from .turn_lock import TurnLocks
 
 __all__ = ["AppContext", "get_context"]
 
@@ -48,6 +49,8 @@ class AppContext:
     reviewer: ReviewGate | None = None
     #: 混合路由的分类器；None 表示只用本地规则
     classifier: Classifier | None = None
+    #: 同一用户的回合互斥。必须跨请求共享：建在中间件/请求对象上等于每个回合各锁一把。
+    turn_locks: TurnLocks = field(default_factory=TurnLocks)
 
     @property
     def tools_ready(self) -> bool:
