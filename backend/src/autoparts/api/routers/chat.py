@@ -501,6 +501,9 @@ async def _stream(
     thinking = True
     yield thinking_event("start")
     config: RunnableConfig = {"configurable": {"thread_id": session_id}}
+    if context.callbacks:
+        # 只在这一层挂：模型/工具/中间件都不需要知道追踪存在
+        config["callbacks"] = list(context.callbacks)
     try:
         with track_failures() as failures:
             async for event in context.agent.graph.astream_events(

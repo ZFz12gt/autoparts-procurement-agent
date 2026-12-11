@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from pydantic import Field
@@ -21,6 +21,7 @@ from pydantic import Field
 from ...domain.inventory import Inventory
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
+from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
 from .base import page_of, param_id, param_int
 from .views import inventory_view, page_view, stock_summary
@@ -28,12 +29,23 @@ from .views import inventory_view, page_view, stock_summary
 __all__ = ["register_inventory_tools"]
 
 
-def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, object]]:
+def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, Any]]:
     """按零部件聚合批次，顺序保持 ERP 返回顺序（便于人工对照盘点表）。"""
     grouped: dict[int, list[Inventory]] = defaultdict(list)
     for row in rows:
         grouped[row.part_id].append(row)
     return [stock_summary(part_id, batches) for part_id, batches in grouped.items()]
+
+
+def _stocktake_view(rows: tuple[Inventory, ...]) -> dict[str, Any]:
+    """全库盘点总览：每个零部件一行汇总，外加全局缺口合计。"""
+    parts = _group_by_part(rows)
+    return {
+        "records": parts,
+        "total": len(parts),
+        "totalShortage": sum(int(view["shortage"]) for view in parts),
+        "belowSafe": sum(1 for view in parts if view["belowSafe"]),
+    }
 
 
 def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
@@ -60,7 +72,7 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def inventory_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
-        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        size: Annotated[int, Field(description=f"每页条数，{page_size_hint()}")] = 10,
         part_name: Annotated[str | None, Field(description="零部件名称，模糊匹配")] = None,
         warehouse_location: Annotated[str | None, Field(description="仓库/库位名")] = None,
     ) -> ToolResult:
@@ -77,21 +89,28 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
     async def inventory_check(
-        part_id: Annotated[int, Field(description="零部件 ID")],
+        part_id: Annotated[
+            int | None, Field(description="零部件 ID；留空则汇总全库（盘点总览）")
+        ] = None,
     ) -> ToolResult:
-        """查某个零部件在所有库位/批次的库存汇总（总量、安全库存、缺口、批次明细）。
+        """库存盘点：传 part_id 看单个零部件的跨批次汇总，留空看全库总览。
 
-        回答「这件还能做多少台」「是不是该补货」用这个，别用单条库存记录下结论：
+        回答「这件还能做多少台」「是不是该补货」时传 part_id，别用单条库存记录下结论：
         同一零部件往往分散在多个批次，只看一条会低估或缺货。
+        回答「仓库整体情况怎么样」时留空，返回每个零部件一行汇总 + 全局缺口合计；
+        只要「快没了的」则用 inventory_warning。
         """
+        rows = await deps.inventory.list_all()
+        if part_id is None:
+            return ToolResult.success(_stocktake_view(rows))
         pid = param_id("part_id", part_id)
-        rows = tuple(row for row in await deps.inventory.list_all() if row.part_id == pid)
-        if not rows:
+        selected = tuple(row for row in rows if row.part_id == pid)
+        if not selected:
             raise ParamError(
                 f"零部件 {pid} 没有任何库存记录",
                 hint="先确认零部件 ID 正确（part_search / part_page），再查库存",
             )
-        return ToolResult.success(stock_summary(pid, list(rows)))
+        return ToolResult.success(stock_summary(pid, list(selected)))
 
     @server.tool()
     @envelope

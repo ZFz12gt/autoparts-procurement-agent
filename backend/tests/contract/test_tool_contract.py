@@ -8,7 +8,7 @@
 1. 工具清单与数量（少一个多一个都说明有人没走注册流程）；
 2. 每个工具都有非空描述（描述是模型决定要不要调的唯一依据）；
 3. 参数 schema 一律 ``additionalProperties: false``（模型不能靠多塞字段碰运气）；
-4. 返回体只有信封那七个键，失败时不得带 data（避免模型半信半疑地继续用脏数据）；
+4. 返回体只有信封那八个键，失败时不得带 data（避免模型半信半疑地继续用脏数据）；
 5. 兜底路径：每个工具的「坏参数」都返回 ok=false + error_type + hint，而不是抛协议异常。
 """
 
@@ -26,6 +26,7 @@ ENVELOPE_KEYS = {
     "hint",
     "data",
     "meta",
+    "artifacts",
 }
 
 ERROR_TYPES = {"param", "business", "system"}
@@ -124,6 +125,7 @@ PARAMETERLESS_READERS = (
     "part_page",
     "supplier_page",
     "inventory_page",
+    "inventory_check",
     "inventory_warning",
     "order_page",
     "order_statistics",

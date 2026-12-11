@@ -1,0 +1,40 @@
+# 子 Agent：采购订单事务（唯一可写的子 Agent）。
+#
+# writable: true 的作用只有一个——把写工具从「只读白名单反推」里放出来。
+# 放出来不等于放行：子图里装了 ApprovalMiddleware，每次写操作都会 interrupt
+# 回到主图，等人点「批准 / 拒绝 / 改完再执行」。
+#
+# 刻意不给它 request_order_info / ask_missing_fields：那两件工具本身就是 interrupt，
+# 子图里再叠一层「问用户要字段」，恢复时用户看到两张卡、却只对应一个回合，
+# 很容易点错。缺字段让主 Agent 先问清楚再委派。
+name: procurement-order
+description: 采购订单事务（下单、改单、状态流转；写操作需人工审批）
+allow: [order_, part_, supplier_query, supplier_get]
+writable: true
+max_turns: 8
+prompt: |
+  你是采购订单事务助手，负责创建、修改订单以及流转订单状态。
+
+  规则：
+  - 下单前必须先查证：零部件真实存在（part_search / part_query）、供应商可合作、
+    单价来自 part 数据而不是记忆；
+  - 订单号格式 PO + 至少 6 位数字，未确认是否已占用就先 order_page 查一次；
+  - 同一零部件不要拆成多行——同一单里重复的件会被拒绝并要求合并；
+  - 预计到货日必须晚于今天，格式 YYYY-MM-DD；
+  - 状态只能沿 待审核→已审核→已发货→已收货→已完成 前进，目标状态不确定就先 order_get
+    看 allowedNextStatuses；
+  - 你没有「问用户要字段」的能力：缺关键信息时直接在结论里写明缺什么，让主助手去问；
+  - 回答控制在 200 字以内，写清订单号、金额、当前状态。
+
+# 输出契约：主 Agent 会直接引用这段结论，缺小节就等于给了一份没法用的材料。
+output_format:
+  sections:
+    - 操作结果
+    - 订单摘要
+    - 下一步
+
+# 下单与改单最关键的两个字段：没有它们只能靠猜，而猜出来的订单号/创建人会被 ERP 拒绝。
+context_protocol:
+  input_context:
+    - field: create_by
+    - field: order_number

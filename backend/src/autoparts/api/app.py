@@ -37,7 +37,15 @@ from ..agent.harness.router import Classifier
 from ..agent.harness.todos import todo_tool
 from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
-from ..agent.memory import InMemoryMemoryStore, MongoMemoryStore, memory_tools
+from ..agent.memory import (
+    MEMORY_USAGE_PROMPT,
+    InMemoryBackend,
+    MemoryConfig,
+    MongoBackend,
+    memory_tools,
+    migrate_legacy_memories,
+)
+from ..agent.observability import langfuse_callbacks
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import (
@@ -64,6 +72,7 @@ from ..infrastructure.mongo import (
     open_mongo,
 )
 from ..settings import Settings, get_settings
+from ..shared.envelope import configure_budget, configure_dump_dir
 from ..shared.errors import ConfigError, InfrastructureError
 from ..shared.log import configure_logging, get_logger
 from .context import AppContext
@@ -254,6 +263,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging(resolved.log_level)
+        # 进程内直连 MCP 时，信封也在这个进程里产出，所以落盘目录要在这里配；
+        # 走 SSE 的话由 MCP Server 进程自己配（见 ``mcp/server.py:main``）。
+        configure_dump_dir(resolved.tool_result_dump_dir)
+        configure_budget(resolved.tool_result_max_tokens, resolved.tool_result_max_chars)
         # 审批中断必须能把回合存下来等用户点，所以图需要 checkpointer。
         # 配了 Mongo 就落库：否则重启后「等待审批的操作」消失，用户点批准只会拿到 404。
         mongo = _open_storage(resolved)
@@ -264,11 +277,15 @@ def create_app(
             except Exception as exc:
                 logger.warning("建索引失败，按缺索引继续：%s", exc)
         prompt = load_prompt(settings=resolved)
+        memory_config = MemoryConfig.from_settings(resolved)
         # 技能索引追加在系统提示末尾：只有名字和一句话，正文靠 load_skill 按需取
         skills = load_skills(resolved.skills_dir)
         skill_index = index_prompt(skills)
         if skill_index:
             prompt = f"{prompt}\n\n{skill_index}\n"
+        if memory_config.tools_enabled:
+            # 工具开着却不告诉模型怎么用，等于把一个能力藏在工具箱里
+            prompt = f"{prompt}\n{MEMORY_USAGE_PROMPT}\n"
         logger.info(
             "starting: version=%s env=%s prompts=%s",
             __version__,
@@ -278,12 +295,19 @@ def create_app(
 
         async with AsyncExitStack() as stack:
             harness = load_harness_config(settings=resolved)
-            # 长期记忆：跨会话的稳定偏好。配了 Mongo 就落库（重启不丢 + 天然按用户隔离），
-            # 否则只存内存（重启即忘，演示够用）。
+            # 长期记忆：跨会话的稳定偏好 + 情节摘要。配了 Mongo 就落库（重启不丢 +
+            # 天然按用户隔离），否则只存内存（重启即忘，演示够用）。
+            memory_collection = mongo.client[resolved.mongo_db][MEMORIES] if mongo else None
+            if memory_collection is not None:
+                # 旧版是把每条偏好存成一行的，直接换结构会让用户静默丢掉记过的东西
+                try:
+                    migrate_legacy_memories(memory_collection)
+                except Exception as exc:  # 迁移失败不拦住启动
+                    logger.warning("旧记忆迁移失败：%s", exc)
             memory = (
-                MongoMemoryStore(mongo.client[resolved.mongo_db][MEMORIES])
-                if mongo is not None
-                else InMemoryMemoryStore()
+                MongoBackend(memory_collection)
+                if memory_collection is not None
+                else InMemoryBackend()
             )
             # 产物（生成的文件）：配了 Mongo 就落库（重启不丢 + 下载链接在多副本间有效），
             # 否则只存内存（重启即失效）。注入的那份由调用方管生命周期。
@@ -314,7 +338,8 @@ def create_app(
             # 所以降级模式下只保留交互工具（问用户要字段）。
             extras = [
                 *interaction_tools(artifacts=files_store, png=_chart_runner(resolved)),
-                *memory_tools(memory),
+                # 记忆工具：显式写 + 按需检索。关闭时不注册，提示词也不提
+                *(memory_tools(memory, memory_config) if memory_config.tools_enabled else []),
                 # 文档与表格：产出可下载的文件，模板与转义都在后端，模型只给内容
                 document_tool(files_store),
                 table_tool(files_store),
@@ -374,8 +399,19 @@ def create_app(
                 prompt=prompt,
                 middlewares=build_middlewares(
                     harness,
+                    # 自动压缩：不装它，长会话迟早把上下文撑爆
+                    summarize_model=resolved_model if resolved.summarize_enabled else None,
+                    summary_trigger_tokens=resolved.summary_trigger_tokens,
+                    summary_keep_messages=resolved.summary_keep_messages,
                     warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning")),
-                    memory=memory,
+                    # 关掉记忆工具时注入与写入也一起停：否则模型没有 read_memory
+                    # 却仍被塞一段「记忆」，看到的内容和能做的事对不上
+                    memory=memory if memory_config.tools_enabled else None,
+                    memory_config=memory_config,
+                    task_types={
+                        task_type.value: keywords
+                        for task_type, keywords in harness.task_types.items()
+                    },
                     sandbox=sandbox,
                 ),
                 checkpointer=mongo.checkpointer if mongo else InMemorySaver(),
@@ -398,6 +434,8 @@ def create_app(
                     else InMemoryTraceStore()
                 ),
                 skills=skills,
+                # 追踪是可选能力：没配 key / 没装包就是空元组
+                callbacks=tuple(langfuse_callbacks(resolved)),
                 reviewer=_make_reviewer(harness, resolved),
                 classifier=_make_classifier(harness, resolved),
             )

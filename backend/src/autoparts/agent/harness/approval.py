@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -30,6 +30,7 @@ from ...shared.log import get_logger
 
 __all__ = [
     "APPROVAL_TOOLS",
+    "DEFAULT_DECISIONS",
     "ApprovalDecision",
     "ApprovalMiddleware",
     "ApprovalRequest",
@@ -84,13 +85,17 @@ class ApprovalRequest:
     arguments: Mapping[str, Any]
     reason: str
 
-    def payload(self) -> dict[str, Any]:
-        return {
+    def payload(self, decisions: Sequence[str] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "kind": "approval",
             "tool": self.tool,
             "arguments": dict(self.arguments),
             "reason": self.reason,
         }
+        if decisions:
+            # 前端照这个渲染按钮：声明了只准 approve/reject 时就不该出现「改参数」
+            payload["decisions"] = list(decisions)
+        return payload
 
 
 def is_write_tool(name: str) -> bool:
@@ -140,8 +145,42 @@ def edited_arguments(value: Any) -> dict[str, Any] | None:
     return dict(raw)
 
 
+#: 不声明时允许的决策。默认全给：多问一句比少问一句安全。
+DEFAULT_DECISIONS: tuple[str, ...] = tuple(item.value for item in ApprovalDecision)
+
+
+def _normalize_decisions(raw: Any) -> tuple[str, ...] | None:
+    """把声明里的 ``allowed_decisions`` 规整成已知决策的子集。
+
+    认不出的值直接丢掉并报 ERROR：静默保留会让「配了却没生效」藏到某次真出事。
+    一个都认不出时返回 None，由调用方回落到默认全集。
+    """
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    known = {item.value for item in ApprovalDecision}
+    kept = tuple(str(item).strip().lower() for item in raw if str(item).strip().lower() in known)
+    if len(kept) != len(raw):
+        logger.error("审批声明里有不认识的决策，已忽略：%s（可用 %s）", raw, sorted(known))
+    return kept or None
+
+
 class ApprovalMiddleware(AgentMiddleware):
-    """在工具执行前插入一次中断（interrupt），等人批准再继续。"""
+    """在工具执行前插入一次中断（interrupt），等人批准再继续。
+
+    ``decisions`` 可以按工具收窄可选决策（来自子 Agent YAML 的 ``interrupt_on``）。
+    它只影响「给人几个按钮」，不改「哪些工具必须审批」——后者是代码里的白名单。
+    """
+
+    def __init__(self, decisions: Mapping[str, Sequence[str]] | None = None) -> None:
+        super().__init__()
+        self._decisions: dict[str, tuple[str, ...]] = {}
+        for tool, raw in (decisions or {}).items():
+            allowed = _normalize_decisions(raw)
+            if allowed is not None:
+                self._decisions[str(tool)] = allowed
+
+    def allowed_for(self, tool: str) -> tuple[str, ...]:
+        return self._decisions.get(tool, DEFAULT_DECISIONS)
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         tool_call = request.tool_call
@@ -149,8 +188,13 @@ class ApprovalMiddleware(AgentMiddleware):
         if pending is None:
             return await handler(request)
 
-        raw = interrupt(pending.payload())
+        allowed = self.allowed_for(pending.tool)
+        raw = interrupt(pending.payload(allowed))
         decision = parse_decision(raw)
+        if decision.value not in allowed:
+            # fail-closed：声明了只准 approve/reject，就不该因为前端多传了 edit 就改参数执行
+            logger.warning("审批决策 %s 不在允许范围内（%s）：按拒绝处理", decision.value, allowed)
+            return _denied(tool_call, pending, f"该操作只接受 {'/'.join(allowed)}")
         if decision is ApprovalDecision.APPROVE:
             logger.info("审批通过：%s", pending.tool)
             return await handler(request)
@@ -168,9 +212,7 @@ class ApprovalMiddleware(AgentMiddleware):
         return _denied(tool_call, pending)
 
 
-def _denied(
-    tool_call: Mapping[str, Any], pending: ApprovalRequest, why: str = ""
-) -> ToolMessage:
+def _denied(tool_call: Mapping[str, Any], pending: ApprovalRequest, why: str = "") -> ToolMessage:
     """拒绝也要给模型一个结构化回复：它得能向用户解释，而不是无话可说。"""
     reason = f"用户拒绝了「{pending.reason}」" + (f"（{why}）" if why else "")
     result = ToolResult.failure(

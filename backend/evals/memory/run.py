@@ -12,26 +12,27 @@ import argparse
 import json
 from collections.abc import Sequence
 
-from autoparts.agent.memory import InMemoryMemoryStore, MemoryStore
+from autoparts.agent.memory import InMemoryBackend, MemoryKeeper
 
 from .dataset import CASES, MEMORIES, RecallCase
 
 
-def build_store(memories: Sequence[str] = MEMORIES) -> MemoryStore:
-    store = InMemoryMemoryStore()
+def build_keeper(memories: Sequence[str] = MEMORIES, user_id: str = "eval") -> MemoryKeeper:
+    """把数据集里的每句话当作 ``remember`` 写过的一条记忆。"""
+    keeper = MemoryKeeper(InMemoryBackend(), user_id)
     for text in memories:
-        store.remember(text)
-    return store
+        keeper.remember(text)
+    return keeper
 
 
 def evaluate(
-    store: MemoryStore, cases: Sequence[RecallCase] = CASES, *, limit: int = 5
+    keeper: MemoryKeeper, cases: Sequence[RecallCase] = CASES, *, limit: int = 5
 ) -> dict[str, float]:
     hits = 0
     empty = 0
     reciprocal = 0.0
     for case in cases:
-        ranking = [record.text for record in store.recall(case.query, limit=limit)]
+        ranking = [text for text, _ in keeper.search(case.query, k=limit)]
         if not ranking:
             empty += 1
             continue
@@ -53,7 +54,7 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="只输出 JSON")
     args = parser.parse_args()
 
-    metrics = evaluate(build_store(), limit=args.limit)
+    metrics = evaluate(build_keeper(), limit=args.limit)
     if args.json:
         print(json.dumps(metrics, ensure_ascii=False))
         return

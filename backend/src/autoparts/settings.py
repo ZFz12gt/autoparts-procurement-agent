@@ -77,9 +77,47 @@ class Settings(BaseSettings):
     #: 持久化是用户以为已经生效的承诺，静默降级会让人在重启后才发现数据没了。
     storage_allow_local_fallback: bool = False
 
+    # ---------- 长期记忆 ----------
+    # 记忆是增强：关掉只是不再写/注入，对话主流程不受影响。
+    #: 关掉后 remember / read_memory 不注册，提示词也不提记忆（避免模型空调用）
+    memory_tools_enabled: bool = True
+    #: 单条 remember 的内容上限。记忆越长越像日志，日志不该进上下文。
+    memory_max_note_chars: int = Field(default=200, ge=20, le=2000)
+    memory_episode_summary_chars: int = Field(default=400, ge=80, le=4000)
+    #: 每位用户保留的情节条数，超出删最旧
+    memory_max_episodes: int = Field(default=200, ge=10, le=5000)
+    #: preferences.notes 条数上限
+    memory_max_notes: int = Field(default=20, ge=1, le=200)
+    memory_max_recent_queries: int = Field(default=5, ge=0, le=50)
+    memory_max_recent_suppliers: int = Field(default=10, ge=0, le=100)
+    #: 注入时只看最近几天的情节（更早的靠 read_memory 按需检索）
+    memory_warm_episode_days: int = Field(default=7, ge=0, le=365)
+    memory_max_warm_episodes: int = Field(default=5, ge=0, le=50)
+    #: 注入段落里每条内容截到多少字
+    memory_warm_brief_chars: int = Field(default=160, ge=40, le=1000)
+    #: 注入段落缓存秒数；0 = 每轮重算（存储读放大）
+    memory_warm_cache_seconds: int = Field(default=60, ge=0, le=3600)
+    #: read_memory 默认返回条数
+    memory_retrieval_k: int = Field(default=5, ge=1, le=20)
+
     # ---------- Harness ----------
     # 声明式流程配置：改这里不用改代码；写坏了会降级并打 ERROR 日志。
     harness_config: Path = BACKEND_ROOT / "harness.yaml"
+
+    # ---------- 追踪（可选） ----------
+    # 配了 key 且装了 langfuse 包才启用；否则只打本地结构化日志。
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+    # ---------- 上下文压缩 ----------
+    # 长会话必须压缩，否则迟早撑爆上下文：参考实现靠 deepagents 自带的摘要中间件，
+    # 这里显式装一个（``SummarizationMiddleware``），阈值可配。
+    summarize_enabled: bool = True
+    #: 触发压缩的 token 数。deepseek-chat 上下文 64k，留一半余量给系统提示与工具结果。
+    summary_trigger_tokens: int = Field(default=48_000, ge=4_000, le=1_000_000)
+    #: 压缩后保留多少条最近消息（AI/Tool 成对保留由中间件保证）。
+    summary_keep_messages: int = Field(default=20, ge=2, le=200)
 
     # ---------- LLM ----------
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
@@ -97,6 +135,15 @@ class Settings(BaseSettings):
     # MCP Server
     mcp_host: str = "0.0.0.0"  # noqa: S104 - 容器/内网部署需要监听全部网卡，对外由网关收敛
     mcp_port: int = Field(default=9000, ge=1, le=65_535)
+    #: 单页条数上限。默认 100（与参考实现一致）：再大就不是分页，是一次性搬库。
+    mcp_max_page_size: int = Field(default=100, ge=1, le=1000)
+    #: 工具结果超输出预算时，把全量落盘到这里，信封里只给 artifacts 引用。
+    #: 留空 = 不落盘（信封行为与没有这个能力时完全一致）。
+    tool_result_dump_dir: Path | None = None
+    #: 单个工具结果的输出预算。3000 token / 8000 字符是「够看一屏表格、又不会
+    #: 把上下文挤爆」的经验值：预算给小了会频繁截断，给大了等于没有预算。
+    tool_result_max_tokens: int = Field(default=3000, ge=200, le=100_000)
+    tool_result_max_chars: int = Field(default=8000, ge=200, le=500_000)
 
     # ---------- HTTP API ----------
     api_port: int = Field(default=8000, ge=1, le=65_535)
@@ -184,6 +231,7 @@ class Settings(BaseSettings):
             "sandbox_image": self.sandbox_image,
             "sandbox_seccomp": self.sandbox_seccomp,
             "web_tools_enabled": self.web_tools_enabled,
+            "tool_result_dump_dir": str(self.tool_result_dump_dir or ""),
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
             "cors_origins": self.cors_origins,

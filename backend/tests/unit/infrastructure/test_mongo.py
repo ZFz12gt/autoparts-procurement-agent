@@ -79,10 +79,8 @@ def test_creates_every_index_we_actually_query_with() -> None:
 
     db = client["autoparts"]
     assert db["checkpoints"].indexes == [[("thread_id", 1)]]
-    assert db[MEMORIES].indexes == [
-        [("user_id", 1), ("text", 1)],
-        [("user_id", 1), ("created_at", -1)],
-    ]
+    # 记忆按命名空间整批扫描；key 进索引是为了让 `_id` 之外的查询也走索引
+    assert db[MEMORIES].indexes == [[("namespace", 1), ("key", 1)]]
     # 产物只按「我的、按时间排」查：列最近的和淘汰最旧的共用这一条
     assert db[ARTIFACTS].indexes == [[("owner", 1), ("created_at", 1), ("_id", 1)]]
 

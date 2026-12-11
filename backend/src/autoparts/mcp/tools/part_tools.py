@@ -19,6 +19,7 @@ from ...domain.money import to_money
 from ...domain.part import PartDraft
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
+from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
 from .base import as_param, page_of, param_id, param_text
 from .views import page_view, part_view
@@ -70,7 +71,7 @@ def register_part_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def part_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
-        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        size: Annotated[int, Field(description=f"每页条数，{page_size_hint()}")] = 10,
         name: Annotated[str | None, Field(description="零部件名称，模糊匹配")] = None,
         category: Annotated[str | None, Field(description="分类，如「制动系统」")] = None,
         supplier_id: Annotated[int | None, Field(description="只看某个供应商供的件")] = None,

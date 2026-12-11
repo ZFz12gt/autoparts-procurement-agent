@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from autoparts.agent.memory import bigrams
+from autoparts.agent.memory.keeper import bigrams
 from autoparts.agent.skills import index_prompt, load_skills
 
 from .lint import SKILLS_DIR
@@ -62,7 +62,7 @@ def measure(directory: Path = SKILLS_DIR) -> dict[str, object]:
 
 
 def pick_skill(question: str, directory: Path = SKILLS_DIR) -> str | None:
-    """按字面重叠挑一份技能。和线上第一层是同一套 bigram 机制。"""
+    """按字面重叠挑一份技能（与线上记忆检索同一套 bigram 切词）。"""
     target = bigrams(question)
     best: tuple[int, str] | None = None
     for skill in load_skills(directory):

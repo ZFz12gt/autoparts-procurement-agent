@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,7 @@ from autoparts.shared.envelope import (
     TRUNCATE_HINT,
     Budget,
     ToolResult,
+    configure_dump_dir,
     envelope,
     estimate_tokens,
     fit,
@@ -226,6 +228,7 @@ async def test_decorator_turns_unexpected_error_into_system() -> None:
 
 async def test_decorator_never_raises() -> None:
     """工具层抛出去的异常会变成一次模型可见的失败，而不是一次进程级 500。"""
+
     @envelope
     async def tool() -> dict:
         raise KeyError("missing")
@@ -236,10 +239,25 @@ async def test_decorator_never_raises() -> None:
 async def test_decorator_applies_budget() -> None:
     @envelope
     async def tool() -> dict:
-        return {"records": rows(16), "total": 16}
+        return {"records": rows(80), "total": 80}
 
     payload = load(await tool())
     assert payload["meta"]["truncated"] is True
+
+
+def test_configure_budget_changes_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """预算是部署参数：不改代码就能调，否则只能重新发布。"""
+    from autoparts.shared import envelope as module
+
+    monkeypatch.setattr(module, "_BUDGET", None)
+    module.configure_budget(max_tokens=10, max_chars=50)
+
+    assert module.active_budget().max_tokens == 10
+    assert module.active_budget().max_chars == 50
+
+    module.configure_budget(max_tokens=20)  # 只改一项，另一项保留
+    assert module.active_budget().max_chars == 50
+    monkeypatch.setattr(module, "_BUDGET", None)
 
 
 async def test_decorator_accepts_custom_budget() -> None:
@@ -289,3 +307,70 @@ def test_scalar_data_has_no_row_metadata() -> None:
     """返回单个值（如布尔、计数）时不该硬塞 returned 字段。"""
     assert ToolResult.success(True).meta is None
     assert load(serialize(ToolResult.success(42)))["data"] == 42
+
+
+# ---------------------------------------------------------------- 全量落盘
+
+
+def test_over_budget_dumps_full_result(tmp_path: Path) -> None:
+    """截断时全量必须留下来：否则模型只能重查，而重查往往又超预算。"""
+    result = ToolResult.success({"records": rows(16)})
+    budget = Budget(max_tokens=800, max_chars=2600, clip_string=100, dump_dir=tmp_path)
+
+    payload = load(serialize(fit(result, budget, name="part_page")))
+
+    assert payload["meta"]["truncated"] is True
+    artifacts = payload["artifacts"]
+    assert len(artifacts) == 1
+    assert artifacts[0]["name"] == "part_page"
+    assert artifacts[0]["bytes"] > 0
+    dumped = load(Path(artifacts[0]["path"]).read_text(encoding="utf-8"))
+    assert len(dumped["data"]["records"]) == 16
+
+
+def test_within_budget_does_not_touch_disk(tmp_path: Path) -> None:
+    budget = Budget(dump_dir=tmp_path / "never-created")
+
+    fitted = fit(ToolResult.success({"id": 1}), budget, name="part_query")
+
+    assert fitted.artifacts is None
+    assert not (tmp_path / "never-created").exists()
+
+
+def test_dump_failure_does_not_break_the_tool(tmp_path: Path) -> None:
+    """落盘失败丢的是便利，不是这次调用的结果。"""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    budget = Budget(max_tokens=800, max_chars=2600, clip_string=100, dump_dir=blocker)
+
+    payload = load(serialize(fit(ToolResult.success({"records": rows(16)}), budget)))
+
+    assert payload["ok"] is True
+    assert payload["meta"]["truncated"] is True
+    assert "artifacts" not in payload
+
+
+def test_every_degradation_level_carries_the_artifact(tmp_path: Path) -> None:
+    """三层降级都可能是「最后交给模型的那份」，所以引用要在每一层上。"""
+    cases = [
+        ToolResult.success({"records": rows(8), "total": 8}),
+        ToolResult.success({"description": "字" * 3000}),
+        ToolResult.success({"blob": "x" * 3000}),
+    ]
+    for case in cases:
+        budget = Budget(max_tokens=800, max_chars=2600, clip_string=100, dump_dir=tmp_path)
+        payload = load(serialize(fit(case, budget)))
+        assert payload["artifacts"], payload
+        assert Path(payload["artifacts"][0]["path"]).exists()
+
+
+def test_configure_dump_dir_sets_the_default(tmp_path: Path) -> None:
+    try:
+        configure_dump_dir(tmp_path)
+        payload = load(serialize(fit(ToolResult.success({"records": rows(16)}), TIGHT)))
+        assert Path(payload["artifacts"][0]["path"]).exists()
+    finally:
+        configure_dump_dir(None)
+
+    payload = load(serialize(fit(ToolResult.success({"records": rows(16)}), TIGHT)))
+    assert "artifacts" not in payload

@@ -23,8 +23,9 @@ from ...domain.money import to_money
 from ...domain.order import OrderDetail, OrderDraft
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import BusinessError, ParamError
+from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
-from .base import as_param, page_of, param_id
+from .base import as_param, page_of, param_id, param_text
 from .schemas import OrderLineInput
 from .views import order_line_view, order_statistics_view, order_view, page_view
 
@@ -68,6 +69,39 @@ def _order_status_code(value: str | None) -> int | None:
         return int(OrderStatus.from_label(value))
 
 
+async def _resolve_part(
+    deps: Dependencies, part_id: int | None, part_name: str | None
+) -> int | None:
+    """把「零部件名称」换成 ERP 能筛的 part_id。
+
+    上游的明细接口只支持 ``partId``，所以按名称查必须先定位到唯一一个零部件。
+    命中多个时**不猜**：报 param 错并列出候选，让模型改用 part_id——
+    随手挑一个会把「多个件的采购量」当成一个件的结论。
+    """
+    if part_name is None or not str(part_name).strip():
+        return param_id("part_id", part_id) if part_id is not None else None
+    if part_id is not None:
+        raise ParamError(
+            "part_id 和 part_name 只能给一个",
+            hint="想按名称查就给 part_name；已经知道 ID 就直接给 part_id",
+        )
+    keyword = param_text("part_name", part_name, max_length=64)
+    matches = await deps.parts.search_by_name(keyword)
+    if not matches:
+        raise BusinessError(
+            f"没有名称包含「{keyword}」的零部件",
+            hint="先用 part_search 确认品名（可能是别名或错字），或改用 part_id",
+        )
+    if len(matches) > 1:
+        candidates = "、".join(f"{part.id}={part.name}" for part in matches[:5])
+        more = "" if len(matches) <= 5 else f" 等 {len(matches)} 个"
+        raise ParamError(
+            f"「{keyword}」匹配到 {len(matches)} 个零部件，无法确定是哪一个",
+            hint=f"请改用 part_id 精确指定：{candidates}{more}",
+        )
+    return matches[0].id
+
+
 def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
@@ -91,7 +125,7 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def order_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
-        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        size: Annotated[int, Field(description=f"每页条数，{page_size_hint()}")] = 10,
         order_number: Annotated[str | None, Field(description="订单号，精确/前缀匹配")] = None,
         status: Annotated[str | None, Field(description="只看某状态，如「已审核」")] = None,
         start_date: Annotated[str | None, Field(description="下单日 >= YYYY-MM-DD")] = None,
@@ -118,19 +152,24 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
     async def order_search_details(
-        part_id: Annotated[int | None, Field(description="只看某个零部件")] = None,
+        part_id: Annotated[int | None, Field(description="只看某个零部件（ID）")] = None,
+        part_name: Annotated[
+            str | None, Field(description="只看某个零部件（名称，模糊匹配）")
+        ] = None,
         status: Annotated[str | None, Field(description="只看某状态，如「已审核」")] = None,
         start: Annotated[str | None, Field(description="下单日 >= YYYY-MM-DD")] = None,
         end: Annotated[str | None, Field(description="下单日 <= YYYY-MM-DD")] = None,
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
-        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        size: Annotated[int, Field(description=f"每页条数，{page_size_hint()}")] = 10,
     ) -> ToolResult:
         """按零部件 / 状态 / 时间范围查订单明细行（订单头 + 明细 + 零部件名摊平）。
 
         「这件今年采购了多少」「已审核但还没发货的有哪些行」这类分析用这个，
         它比 order_page 更适合按条件筛，因为筛选发生在服务端。
+        零部件可以用 ID 或名称指定，但**只能给一个**：名称命中多个件时会报错并
+        列出候选，此时改用 part_id——挑一个会对不上「这件到底买了多少」。
         """
-        pid = param_id("part_id", part_id) if part_id is not None else None
+        pid = await _resolve_part(deps, part_id, part_name)
         target: OrderStatus | None = None
         if status is not None:
             with as_param("状态筛选不合法"):

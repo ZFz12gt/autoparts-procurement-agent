@@ -18,35 +18,34 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
-from ..memory import MemoryStore, format_memories
-from ..request_scope import current_user
+from ..memory import MemoryBackend, MemoryConfig, MemoryInjectionMiddleware, MemoryUpdateMiddleware
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .circuit_breaker import CircuitBreakerMiddleware
 from .config import HarnessConfig
 from .limits import CallLimitMiddleware, CallLimits
-from .memory_update import MemoryUpdateMiddleware
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
 from .sandbox_health import HealthProbe, SandboxHealthMiddleware
 from .tool_errors import ToolErrorMiddleware
+from .tool_patch import PatchToolCallsMiddleware
 
 __all__ = [
     "ContextInjectionMiddleware",
     "HarnessPhaseMiddleware",
     "HarnessState",
     "MemoryProvider",
-    "MemoryRecallMiddleware",
     "WarmMemoryMiddleware",
     "build_middlewares",
     "warm_memory_from_tool",
@@ -56,9 +55,6 @@ logger = get_logger(__name__)
 
 #: 记忆预热的数据源：返回一段可直接塞进上下文的摘要，失败则跳过。
 MemoryProvider = Callable[[], Awaitable[str]]
-
-#: 长期记忆注入时的标题前缀，同时用来判断「这条已经注入过了」。
-TAG = "[长期记忆]"
 
 
 class HarnessPhaseMiddleware(AgentMiddleware):
@@ -107,9 +103,7 @@ class HarnessPhaseMiddleware(AgentMiddleware):
 class ContextInjectionMiddleware(AgentMiddleware):
     """注入运行期事实。只在回合开始时注入一次，避免每轮都往历史里塞重复内容。"""
 
-    def __init__(
-        self, config: HarnessConfig, *, today: Callable[[], date] = date.today
-    ) -> None:
+    def __init__(self, config: HarnessConfig, *, today: Callable[[], date] = date.today) -> None:
         super().__init__()
         self._config = config
         self._today = today
@@ -159,8 +153,13 @@ class WarmMemoryMiddleware(AgentMiddleware):
 def build_middlewares(
     config: HarnessConfig,
     *,
+    summarize_model: BaseChatModel | None = None,
+    summary_trigger_tokens: int = 48_000,
+    summary_keep_messages: int = 20,
     warm_memory: MemoryProvider | None = None,
-    memory: MemoryStore | None = None,
+    memory: MemoryBackend | None = None,
+    memory_config: MemoryConfig | None = None,
+    task_types: Mapping[str, Sequence[str]] | None = None,
     today: Callable[[], date] = date.today,
     approval: bool = True,
     limits: CallLimits | None = None,
@@ -169,7 +168,8 @@ def build_middlewares(
 ) -> list[AgentMiddleware]:
     """装配中间件。**顺序即执行顺序**：
 
-    上下文 → 长期记忆 → 预热 → 阶段 → 沙箱熔断 → 审批 → 调用上限 → 异常兜底 → 记忆更新。
+    工具调用补洞 → 上下文 → 长期记忆 → 预热 → 阶段 → 沙箱熔断 → 审批 → 调用上限
+    → 异常兜底 → 记忆更新。
 
     两条位置上的讲究：
     - ``ToolErrorMiddleware`` 放最后（工具阶段最内层）：它兜住前面所有中间件在工具阶段
@@ -177,14 +177,25 @@ def build_middlewares(
     - ``MemoryUpdateMiddleware`` 在 after_agent 阶段收尾：那时回合已经成功，才值得记。
       它注册在最后，``after_agent`` 逆序执行反而先跑——先存记忆，再做别的事。
     """
-    middlewares: list[AgentMiddleware] = [
-        ContextInjectionMiddleware(config, today=today),
-    ]
+    # 补洞放最前：后面所有中间件与模型（包括压缩用的摘要调用）看到的都应该是
+    # 「每条 tool_call 都有结果」的历史
+    middlewares: list[AgentMiddleware] = [PatchToolCallsMiddleware()]
+    if summarize_model is not None:
+        # 放最前：后面的钩子都应该看到压缩后的历史，否则它们读到的还是那条越来越长的列表
+        middlewares.append(
+            SummarizationMiddleware(
+                model=summarize_model,
+                trigger=("tokens", summary_trigger_tokens),
+                keep=("messages", summary_keep_messages),
+            )
+        )
+    middlewares.append(ContextInjectionMiddleware(config, today=today))
     if sandbox is not None:
         # 探活放最前：后面的钩子都假设「沙箱能用」，先确认这句话还成立
         middlewares.append(SandboxHealthMiddleware(sandbox))
     if memory is not None:
-        middlewares.append(MemoryRecallMiddleware(memory))
+        # 记忆段落在上下文之后：模型先看日期和任务类型，再看「用户以前说过什么」
+        middlewares.append(MemoryInjectionMiddleware(memory, memory_config))
     if warm_memory is not None:
         middlewares.append(WarmMemoryMiddleware(warm_memory))
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
@@ -196,33 +207,21 @@ def build_middlewares(
     middlewares.append(CallLimitMiddleware(limits or CallLimits()))
     middlewares.append(ToolErrorMiddleware())
     if memory is not None:
-        middlewares.append(MemoryUpdateMiddleware(memory))
+        middlewares.append(MemoryUpdateMiddleware(memory, memory_config, task_types=task_types))
     return middlewares
 
 
 class MemoryRecallMiddleware(AgentMiddleware):
-    """按本轮提问召回长期记忆，注入成一条系统消息。
+    """（已移除）按提问召回记忆。
 
-    注入位置在上下文之后、阶段之前：模型先看日期和任务类型，再看「用户以前说过什么」。
-    没有命中就不注入——空的「长期记忆」标题只会白占 token。
+    记忆注入统一由 ``memory.MemoryInjectionMiddleware`` 负责（稳定偏好 + 近期任务，
+    每轮刷新）。保留这个名字只为让旧引用立刻报错，而不是静默失效。
     """
 
-    def __init__(self, store: MemoryStore, *, limit: int = 3) -> None:
-        super().__init__()
-        self._store = store
-        self._limit = limit
-
-    def before_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        if _already_injected(state, tag=TAG):
-            return None
-        question = _last_user_text(state)
-        if not question:
-            return None
-        # 身份来自 ContextVar，不来自工具参数：模型改不了「这是谁的记忆」
-        records = self._store.recall(question, user_id=current_user(), limit=self._limit)
-        if not records:
-            return None
-        return {"messages": [SystemMessage(content=f"{TAG}\n{format_memories(records)}")]}
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        raise NotImplementedError(
+            "MemoryRecallMiddleware 已移除：改用 memory.MemoryInjectionMiddleware"
+        )
 
 
 def warm_memory_from_tool(tool: BaseTool | None) -> MemoryProvider | None:

@@ -13,8 +13,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +26,14 @@ from langchain_core.tools import BaseTool, tool
 
 from ..shared.errors import BusinessError
 from ..shared.log import get_logger
-from .harness.approval import APPROVAL_TOOLS
+from .harness.approval import APPROVAL_TOOLS, ApprovalMiddleware, _normalize_decisions
 
 __all__ = [
     "ANALYST_PROMPT",
     "DELEGATE_TOOL",
     "SUBAGENT_DENIED",
     "SubAgentSpec",
+    "approval_coverage_gaps",
     "build_delegate_tool",
     "default_subagents",
     "load_subagents",
@@ -84,8 +85,15 @@ class SubAgentSpec:
     name: str
     description: str
     prompt: str
-    #: 允许使用的工具名前缀（例如 "part_"）；空表示「所有只读工具」
+    #: 允许使用的工具名模式；空表示「所有只读工具」。
+    #: 匹配优先级与参考实现一致：精确 → ``前缀_`` → 子串（``part`` 命中 ``part_query``）。
     allow: tuple[str, ...] = ()
+    #: 是否允许写操作。默认 false——写工具的审批挂在主图上，子图没有，不声明就拿不到。
+    #: 声明为 true 时会在子图里装 ``ApprovalMiddleware``，写操作照旧停下来等人批。
+    writable: bool = False
+    #: 按工具收窄审批决策（来自 ``interrupt_on``）：``{工具名: (approve, reject)}``。
+    #: 只影响「给人几个按钮」，不改「哪些工具必须审批」。
+    interrupt_on: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     max_turns: int = 6
     #: 输出必须包含的小节（来自 ``output_format.sections``）。
     #: 子 Agent 的结论会被主 Agent 直接引用，没约束时它常常只给一句结论、不给出处。
@@ -101,14 +109,12 @@ class SubAgentSpec:
         if self.sections:
             bullet = "\n".join(f"- {name}" for name in self.sections)
             parts.append(
-                "## 输出契约（必须严格遵守）\n"
-                f"回答里必须出现以下小节，缺一个都算不合格：\n{bullet}"
+                f"## 输出契约（必须严格遵守）\n回答里必须出现以下小节，缺一个都算不合格：\n{bullet}"
             )
         if self.context_fields:
             bullet = "、".join(self.context_fields)
             parts.append(
-                "## 上下文\n"
-                f"委派时会给你这些信息：{bullet}。已经给出的字段直接用，不要再问。"
+                f"## 上下文\n委派时会给你这些信息：{bullet}。已经给出的字段直接用，不要再问。"
             )
         return "\n\n".join(parts) + "\n"
 
@@ -125,6 +131,19 @@ def read_only_subset(tools: Sequence[BaseTool]) -> list[BaseTool]:
         for tool in tools
         if tool.name not in APPROVAL_TOOLS and tool.name not in SUBAGENT_DENIED
     ]
+
+
+def approval_coverage_gaps(tools: Sequence[BaseTool]) -> list[str]:
+    """列出落在审批白名单上的工具名。空列表 = 这批工具不需要审批。
+
+    子图没有 ``ApprovalMiddleware``：它一旦拿到写工具，就是绕过人工审批。
+    所以这个函数是两道检查共用的：
+
+    - 只读子 Agent：结果必须为空，非空就报 ERROR 并从工具表移除；
+    - 可写子 Agent：结果里的每一个工具都必须被 ``ApprovalMiddleware`` 接住，
+      否则装配时就该失败（见 ``build_delegate_tool``）。
+    """
+    return sorted(tool.name for tool in tools if tool.name in APPROVAL_TOOLS)
 
 
 def default_subagents() -> tuple[SubAgentSpec, ...]:
@@ -164,25 +183,68 @@ def load_subagents(directory: Path) -> tuple[SubAgentSpec, ...]:
 
 
 def _to_spec(meta: object, stem: str) -> SubAgentSpec | None:
+    """把一份 YAML 转成 ``SubAgentSpec``。
+
+    两套键名都认，因为它们表达的是同一件事：
+    - 提示词：``prompt``（本项目）或 ``system_prompt``（参考实现）；
+    - 工具边界：``allow``（本项目）或 ``tools``（参考实现）；
+    - 写权限：``writable: true``（本项目）或写了 ``interrupt_on``（参考实现，
+      意思是「这些工具要审批」——审批在子图里统一由中间件加，所以等价于声明可写）。
+    """
     if not isinstance(meta, dict):
         return None
     name = str(meta.get("name") or stem).strip()
-    prompt = str(meta.get("prompt") or "").strip()
+    prompt = str(meta.get("prompt") or meta.get("system_prompt") or "").strip()
     if not name or not prompt:
         return None
-    allow = meta.get("allow") or []
+    allow = meta.get("allow") if "allow" in meta else meta.get("tools")
+    allow = allow or []
     if not isinstance(allow, list):
         return None
+    interrupt_on = _parse_interrupt_on(meta.get("interrupt_on"))
+    writable = meta.get("writable") is True or bool(interrupt_on)
     turns = meta.get("max_turns", 6)
     return SubAgentSpec(
         name=name,
         description=str(meta.get("description") or "").strip() or name,
         prompt=prompt,
         allow=tuple(str(item) for item in allow),
+        writable=writable,
+        interrupt_on=interrupt_on,
         max_turns=int(turns) if isinstance(turns, int) and turns > 0 else 6,
         sections=_output_sections(meta.get("output_format")),
         context_fields=_context_fields(meta.get("context_protocol")),
     )
+
+
+def _parse_interrupt_on(value: object) -> dict[str, tuple[str, ...]]:
+    """解析 ``interrupt_on``：``{工具: {allowed_decisions: [...]}}``。
+
+    也接受简写 ``{工具: true}`` 与 ``{工具: [approve, reject]}``——写 YAML 的人不该
+    为了「只给两个按钮」记三种缩进。认不出的一律忽略并打 ERROR（含工具名），
+    因为「配了却没生效」比「明确不支持」更难查。
+    """
+    if not isinstance(value, dict):
+        return {}
+    parsed: dict[str, tuple[str, ...]] = {}
+    for raw_name, spec in value.items():
+        name = str(raw_name).strip()
+        if not name:
+            continue
+        if spec is True or (isinstance(spec, dict) and "allowed_decisions" not in spec):
+            # 只写了 interrupt_on 没写决策：按参考实现的默认值给 approve/reject，
+            # 不默认放开 edit——「改参数再执行」是更强的权力，要显式要。
+            parsed[name] = ("approve", "reject")
+            continue
+        raw = spec.get("allowed_decisions") if isinstance(spec, dict) else spec
+        allowed = _normalize_decisions(raw)
+        if allowed is None:
+            logger.error(
+                "子 Agent 的 interrupt_on.%s 没有可用的 allowed_decisions，按默认处理", name
+            )
+            continue
+        parsed[name] = allowed
+    return parsed
 
 
 def _output_sections(value: object) -> tuple[str, ...]:
@@ -209,16 +271,55 @@ def _context_fields(value: object) -> tuple[str, ...]:
 
 
 def subagent_tools(tools: Sequence[BaseTool], spec: SubAgentSpec) -> list[BaseTool]:
-    """只读工具 + 该子 Agent 声明的范围。两层都过才给它——
-    第一层是安全边界（写工具永远不给），第二层是职责边界（分析助手不需要供应商工具）。"""
-    read_only = read_only_subset(tools)
+    """子 Agent 能用的工具。先过安全边界，再过职责边界。
+
+    第一层是安全边界：不声明的子 Agent 永远只拿只读工具（``read_only_subset``）。
+    声明了 ``writable: true`` 才把写工具释放出来，而写工具在子图里仍然由
+    ``ApprovalMiddleware`` 拦住——安全靠中间件，不靠白名单。
+    第二层是职责边界：分析助手不需要供应商工具，就通过 ``allow`` 前缀收窄。
+
+    写权限的声明不完整时**宁可变回只读**：``writable`` 却没有 ``allow``，等于让模型
+    自己决定能改什么，这不是声明式配置应该给的自由度。
+    """
+    if spec.writable and spec.allow:
+        permitted = [tool for tool in tools if tool.name not in SUBAGENT_DENIED]
+    else:
+        if spec.writable:
+            logger.error("子 Agent %s 声明了 writable 却没有任何 allow：按只读处理", spec.name)
+        permitted = read_only_subset(tools)
     if not spec.allow:
-        return read_only
-    return [
-        tool
-        for tool in read_only
-        if any(tool.name == prefix or tool.name.startswith(prefix) for prefix in spec.allow)
-    ]
+        return permitted
+
+    matched: list[BaseTool] = []
+    for pattern in spec.allow:
+        hits = _match(permitted, pattern)
+        if not hits:
+            # 写错一个模式就等于悄悄少给一组工具，必须说出来
+            logger.warning("子 Agent %s 的工具模式 %r 没有匹配到任何工具", spec.name, pattern)
+        for hit in hits:
+            if hit not in matched:
+                matched.append(hit)
+    return matched
+
+
+def _match(tools: Sequence[BaseTool], pattern: str) -> list[BaseTool]:
+    """按「精确 → 前缀_ → 子串」匹配工具名。
+
+    顺序是有讲究的：纯子串匹配会让 ``order`` 命中 ``reorder_item``，把不该给的工具
+    给出去；先试精确、再试 ``order_`` 前缀，最后才退回子串。
+    """
+    cleaned = pattern.strip()
+    if not cleaned:
+        return []
+    for probe in (
+        lambda name: name == cleaned,
+        lambda name: name.startswith(cleaned + "_"),
+        lambda name: cleaned in name,
+    ):
+        hits = [item for item in tools if probe(item.name)]
+        if hits:
+            return hits
+    return []
 
 
 def build_delegate_tool(
@@ -227,14 +328,33 @@ def build_delegate_tool(
     model: BaseChatModel,
     specs: Sequence[SubAgentSpec] | None = None,
 ) -> BaseTool:
-    """造一个委派工具。图在装配时按子 Agent 各建一张（图不可变，建一次就复用）。"""
+    """造一个委派工具。图在装配时按子 Agent 各建一张（图不可变，建一次就复用）。
+
+    可写子 Agent 的子图里装 ``ApprovalMiddleware``：写操作在子图里同样会 interrupt，
+    一路穿回主图的 checkpointer（已用 spike 验证：每笔写只执行一次，恢复时已完成的
+    工具调用由 LangGraph 按 tool_call_id 重放，不会重写）。
+    """
     resolved = tuple(specs) if specs else default_subagents()
     graphs: dict[str, Any] = {}
     for spec in resolved:
+        granted = subagent_tools(tools, spec)
+        gaps = approval_coverage_gaps(granted)
+        if gaps and not spec.writable:
+            # 只读子 Agent 拿到写工具 = 绕审。去掉它而不是带着炸弹走——
+            # 但必须留一条 ERROR，否则这个安全网会变成一个静默的能力降级。
+            logger.error(
+                "子 Agent %s 拿到了需要审批的工具 %s：子图没有审批中间件，已从工具表移除",
+                spec.name,
+                gaps,
+            )
+            granted = [tool for tool in granted if tool.name not in gaps]
+        if gaps and spec.writable:
+            logger.info("可写子 Agent %s 的写工具（均需审批）：%s", spec.name, gaps)
         graphs[spec.name] = create_agent(
             model,
-            subagent_tools(tools, spec),
+            granted,
             system_prompt=spec.system_prompt,
+            middleware=([ApprovalMiddleware(spec.interrupt_on)] if spec.writable else []),
             name=f"autoparts-{spec.name}",
         )
     catalogue = {spec.name: spec for spec in resolved}
@@ -246,10 +366,14 @@ def build_delegate_tool(
         agent: str = resolved[0].name,
         context: dict[str, Any] | None = None,
     ) -> str:
-        """把需要多步查询/统计的问题交给子 Agent，它只读、不能下单。
+        """把需要多步查询/统计，或需要走完一套事务流程的问题交给子 Agent。
 
-        适合：趋势、对比、按条件筛选后汇总（「这个月哪些件采购最多」）。
-        不适合：单个字段的查询（自己查更快），以及任何写操作（它没有权限）。
+        适合：趋势与对比（「这个月哪些件采购最多」）、按条件筛选后汇总、
+        以及录入类流程（如「把这两件下成一单」）。
+        不适合：单个字段的查询（自己查更快）。
+
+        子 Agent 的工具范围由声明决定：分析类只读；事务类（如 procurement-order）
+        可写，但写操作同样会停下来**等你审批**，子 Agent 绕不过去。
 
         ``context`` 是子 Agent 需要的上下文（用户身份、数据范围、已查到的事实）。
         不传的话它会在一个空白背景里做分析，结论往往答非所问。
@@ -276,9 +400,7 @@ def build_delegate_tool(
     return delegate
 
 
-def _compose_task(
-    spec: SubAgentSpec, task: str, context: dict[str, Any] | None
-) -> str:
+def _compose_task(spec: SubAgentSpec, task: str, context: dict[str, Any] | None) -> str:
     """把任务与上下文拼成子 Agent 的第一条用户消息。
 
     上下文用扁平的「键：值」列，不用 JSON：子 Agent 读 JSON 时容易把嵌套层级

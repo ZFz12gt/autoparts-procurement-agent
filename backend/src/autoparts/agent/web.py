@@ -49,7 +49,10 @@ SEARCH_TOOL = "web_search"
 FETCH_TOOL = "web_fetch"
 
 #: 抓回来的内容保留多久。模型读不完的长度会给上下文塞垃圾。
-MAX_TEXT = 4000
+#: 调用方可以按需放大（``max_chars``），但永远不许超过信封预算太多——
+#: 抓一本电子书进来，除了把上下文挤爆没有别的作用。
+MAX_TEXT = 8000
+MAX_TEXT_LIMIT = 40_000
 
 _TAG = re.compile(r"<[^>]+>")
 _SCRIPT = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
@@ -129,9 +132,12 @@ def _is_private(host: str) -> bool:
 
 async def _http_get(url: str) -> tuple[int, str]:
     """默认抓取器：真实网络。超时与体积都在这里收口。"""
-    async with httpx.AsyncClient(
-        timeout=TIMEOUT, follow_redirects=True, headers={"User-Agent": UA}
-    ) as client, client.stream("GET", url) as response:
+    async with (
+        httpx.AsyncClient(
+            timeout=TIMEOUT, follow_redirects=True, headers={"User-Agent": UA}
+        ) as client,
+        client.stream("GET", url) as response,
+    ):
         chunks: list[bytes] = []
         total = 0
         async for chunk in response.aiter_bytes():
@@ -185,16 +191,29 @@ def search_tool(fetcher: Fetcher | None = None) -> BaseTool:
     return web_search
 
 
+def _clip_chars(value: object) -> int:
+    """把 max_chars 夹到 1..MAX_TEXT_LIMIT；非整数按默认值处理。"""
+    if isinstance(value, bool) or not isinstance(value, (int, str, float)):
+        return MAX_TEXT
+    try:
+        requested = int(value)
+    except (TypeError, ValueError):
+        return MAX_TEXT
+    return max(1, min(requested, MAX_TEXT_LIMIT))
+
+
 def fetch_tool(fetcher: Fetcher | None = None) -> BaseTool:
     """造一个 web_fetch 工具：抓一页正文，转成纯文本。"""
     get = fetcher or _http_get
 
     @tool(FETCH_TOOL)
-    async def web_fetch(url: str) -> str:
+    async def web_fetch(url: str, max_chars: int = MAX_TEXT) -> str:
         """抓取一个公开网页并返回正文（已去掉标签与脚本）。
 
         只用于补充外部信息；内网地址会被拒绝。正文会被截断，长文请只引需要的段落。
+        max_chars 控制返回字符数（默认 8000，上限 40000）：只读需要的段落，别整页搬。
         """
+        limit = _clip_chars(max_chars)
         target = _guard_url(url)
         status, body = await get(target)
         if status >= 400:
@@ -218,8 +237,8 @@ def fetch_tool(fetcher: Fetcher | None = None) -> BaseTool:
                 {
                     "url": target,
                     "chars": len(text),
-                    "text": text[: min(MAX_TEXT, MAX_CONTENT)],
-                    "truncated": len(text) > MAX_TEXT,
+                    "text": text[: min(limit, MAX_CONTENT)],
+                    "truncated": len(text) > min(limit, MAX_CONTENT),
                 }
             )
         )

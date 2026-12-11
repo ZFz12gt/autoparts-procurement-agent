@@ -12,7 +12,9 @@ import pytest
 
 from autoparts.agent.harness.approval import (
     APPROVAL_TOOLS,
+    DEFAULT_DECISIONS,
     ApprovalDecision,
+    ApprovalMiddleware,
     ApprovalRequest,
     approval_request,
     is_write_tool,
@@ -127,3 +129,89 @@ def test_request_payload_preserves_argument_types() -> None:
     pending = ApprovalRequest(tool="order_create", arguments={"quantity": 20}, reason="创建订单")
 
     assert pending.payload()["arguments"] == {"quantity": 20}
+
+
+# ---------------------------------------------------------------- 决策白名单
+
+
+class FakeRequest:
+    """够用的 ToolCallRequest 替身：判断只需要 tool_call 与 override。"""
+
+    def __init__(self, name: str = "order_create", **args: Any) -> None:
+        self.tool_call = call(name, **args)
+        self.executed: dict[str, Any] | None = None
+
+    def override(self, *, tool_call: dict[str, Any]) -> FakeRequest:
+        clone = FakeRequest(str(tool_call.get("name", "")))
+        clone.tool_call = tool_call
+        return clone
+
+
+async def run(decision: Any, *, decisions: dict[str, tuple[str, ...]] | None = None) -> Any:
+    """跑一次审批钩子，用假的 interrupt 直接给出决定。"""
+    middleware = ApprovalMiddleware(decisions)
+    request = FakeRequest(quantity=5)
+
+    async def handler(_request: Any) -> str:
+        return "executed"
+
+    from autoparts.agent.harness import approval as module
+
+    original = module.interrupt
+    module.interrupt = lambda payload: decision  # 跳过真实图上下文
+    try:
+        return await middleware.awrap_tool_call(request, handler)
+    finally:
+        module.interrupt = original
+
+
+def test_policy_narrows_the_buttons_shown_to_the_human() -> None:
+    middleware = ApprovalMiddleware({"order_create": ("approve", "reject")})
+
+    assert middleware.allowed_for("order_create") == ("approve", "reject")
+    # 没声明的工具保持全集：收窄是显式行为，不该被别的工具继承
+    assert middleware.allowed_for("part_create") == DEFAULT_DECISIONS
+
+
+def test_policy_is_echoed_in_the_interrupt_payload() -> None:
+    pending = ApprovalRequest(tool="order_create", arguments={}, reason="创建订单")
+
+    assert pending.payload(("approve", "reject"))["decisions"] == ["approve", "reject"]
+    # 不传时保持老形状：前端按旧字段读也不会坏
+    assert "decisions" not in pending.payload()
+
+
+def test_unknown_decision_in_the_policy_is_dropped() -> None:
+    """认不出的值丢掉并报 ERROR：静默保留会让「配了没生效」藏到出事那天。"""
+    middleware = ApprovalMiddleware({"order_create": ("approve", "delete_everything")})
+
+    assert middleware.allowed_for("order_create") == ("approve",)
+
+
+def test_a_policy_with_no_valid_decision_falls_back_to_all() -> None:
+    middleware = ApprovalMiddleware({"order_create": ("nope",)})
+
+    assert middleware.allowed_for("order_create") == DEFAULT_DECISIONS
+
+
+async def test_a_declared_out_decision_is_refused() -> None:
+    """声明了只准 approve/reject，前端多传一个 edit 不能改参数执行。"""
+    result = await run(
+        {"decision": "edit", "arguments": {"quantity": 999}},
+        decisions={"order_create": ("approve", "reject")},
+    )
+
+    assert result != "executed"
+    assert "只接受 approve/reject" in str(result.content)
+    assert result.status == "error"
+
+
+async def test_an_allowed_decision_still_works() -> None:
+    assert await run({"decision": "approve"}) == "executed"
+
+
+async def test_edit_still_works_without_a_policy() -> None:
+    """默认全给：没有声明时 edit 必须还能用（前端「改一下再下」的入口）。"""
+    result = await run({"decision": "edit", "arguments": {"quantity": 8}})
+
+    assert result == "executed"

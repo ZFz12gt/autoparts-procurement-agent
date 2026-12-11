@@ -12,8 +12,12 @@
 3. **输出预算**。超预算先压行数、再截长字符串、最后一层给首尾预览，
    任何一层都不破坏 JSON 结构，并且都塞一条 ``hint`` 告诉模型「还有数据、去翻页」。
    没有 hint 的截断等于让模型以为查完了。
+4. **全量不丢**。超预算时把完整结果落到磁盘，信封里只给 ``artifacts`` 引用：
+   摘要进上下文，全量在外部。截断但不落盘等于把数据永久丢掉——模型只能重查，
+   而重查往往又超预算。
 
 预算不放进环境变量：它是产品决策而不是部署参数，改它必须走 code review。
+落盘目录是部署参数（不同机器可写路径不同），所以走 ``configure_dump_dir``。
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from functools import wraps
 from inspect import signature
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -36,6 +41,9 @@ __all__ = [
     "TRUNCATE_HINT",
     "Budget",
     "ToolResult",
+    "active_budget",
+    "configure_budget",
+    "configure_dump_dir",
     "envelope",
     "estimate_tokens",
     "fit",
@@ -63,6 +71,9 @@ class ToolResult(BaseModel):
     hint: str | None = None
     data: Any = None
     meta: dict[str, Any] | None = None
+    #: 超预算时全量结果的落盘引用（``name`` / ``path`` / ``bytes``）。
+    #: 只有真的被裁剪过才出现——没有它说明 data 就是全量。
+    artifacts: list[dict[str, Any]] | None = None
 
     # ---------- 构造 ----------
     @classmethod
@@ -95,14 +106,52 @@ class ToolResult(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class Budget:
-    """输出预算。按 token 估算是软上限，所以只用来兜底，不作为精确配额。"""
+    """输出预算。按 token 估算是软上限，所以只用来兜底，不作为精确配额。
 
-    max_tokens: int = 1500
-    max_chars: int = 6000
+    ``dump_dir`` 留空时用 ``configure_dump_dir`` 设的全局目录；两者都空就不落盘
+    （信封行为与没有这个能力时完全一致，避免测试和本地跑产生一堆临时文件）。
+    """
+
+    max_tokens: int = 3000
+    max_chars: int = 8000
     clip_string: int = 800
+    dump_dir: Path | None = None
 
 
 DEFAULT_BUDGET = Budget()
+
+#: 超预算结果的落盘目录。由装配层按部署环境设置（MCP Server 启动时读配置）。
+_DUMP_DIR: Path | None = None
+
+#: 生效中的预算。``configure_budget`` 改它，不动 ``DEFAULT_BUDGET``（那是常量）。
+_BUDGET: Budget | None = None
+
+
+def configure_dump_dir(path: Path | str | None) -> None:
+    """设置超预算结果的落盘目录；传 None 表示关闭。空字符串按 None 处理。"""
+    global _DUMP_DIR
+    text = str(path).strip() if path is not None else ""
+    _DUMP_DIR = Path(text) if text else None
+
+
+def configure_budget(max_tokens: int | None = None, max_chars: int | None = None) -> None:
+    """按部署配置调整输出预算；传 None 的项保持不变。
+
+    预算是「多大的表格值得完整返回」这种部署级取舍，写死在代码里就只能改代码。
+    """
+    global _BUDGET
+    base = _BUDGET or DEFAULT_BUDGET
+    _BUDGET = Budget(
+        max_tokens=base.max_tokens if max_tokens is None else int(max_tokens),
+        max_chars=base.max_chars if max_chars is None else int(max_chars),
+        clip_string=base.clip_string,
+        dump_dir=base.dump_dir,
+    )
+
+
+def active_budget() -> Budget:
+    """当前生效的预算（没配过就是 ``DEFAULT_BUDGET``）。"""
+    return _BUDGET or DEFAULT_BUDGET
 
 
 def serialize(result: ToolResult) -> str:
@@ -162,7 +211,27 @@ def _truncated_hint(result: ToolResult) -> ToolResult:
     return result.model_copy(update={"hint": result.hint or TRUNCATE_HINT})
 
 
-def _compress_rows(result: ToolResult, budget: Budget) -> ToolResult | None:
+def _dump_artifact(name: str, text: str, budget: Budget) -> list[dict[str, Any]] | None:
+    """全量落到磁盘，信封里只给引用：摘要进上下文，全量在外部。
+
+    失败不影响工具本身：丢掉的是「还能重查」的便利，不是这次调用的结果。
+    """
+    directory = budget.dump_dir or _DUMP_DIR
+    if directory is None:
+        return None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{name}-{int(time.time() * 1000)}.json"
+        path.write_text(text, encoding="utf-8")
+        return [{"name": name, "path": str(path), "bytes": len(text.encode("utf-8"))}]
+    except OSError as exc:
+        logger.warning("dump artifact failed for %s: %s", name, exc)
+        return None
+
+
+def _compress_rows(
+    result: ToolResult, budget: Budget, artifacts: list[dict[str, Any]] | None
+) -> ToolResult | None:
     """第一层降级：行数折半。保留结构，只丢掉一部分行。"""
     key, rows = _rows_key(result.data)
     if rows is None or len(rows) < 2:
@@ -182,6 +251,7 @@ def _compress_rows(result: ToolResult, budget: Budget) -> ToolResult | None:
             "truncated": True,
             "dropped": len(rows) - kept,
         }
+        trial.artifacts = artifacts
         candidate = _truncated_hint(trial)
         if _within(candidate, budget):
             return candidate
@@ -201,7 +271,7 @@ def _clip_strings(value: Any, limit: int, counter: list[int]) -> Any:
     return value
 
 
-def _clip(result: ToolResult, budget: Budget) -> ToolResult:
+def _clip(result: ToolResult, budget: Budget, artifacts: list[dict[str, Any]] | None) -> ToolResult:
     """第二层降级：截超长字符串（通常是 description 这类字段）。"""
     counter = [0]
     clipped = result.model_copy(deep=True)
@@ -210,10 +280,13 @@ def _clip(result: ToolResult, budget: Budget) -> ToolResult:
     if counter[0]:
         meta["clipped_chars"] = counter[0]
     clipped.meta = meta
+    clipped.artifacts = artifacts
     return _truncated_hint(clipped)
 
 
-def _preview(result: ToolResult, budget: Budget) -> ToolResult:
+def _preview(
+    result: ToolResult, budget: Budget, artifacts: list[dict[str, Any]] | None
+) -> ToolResult:
     """最后一层：只给首尾预览，仍然是合法 JSON（预览放在字符串字段里）。"""
     text = serialize(result)
     head = text[: int(budget.max_chars * 0.6)]
@@ -227,20 +300,28 @@ def _preview(result: ToolResult, budget: Budget) -> ToolResult:
         data={"preview": f"{head}\n…[truncated {dropped} chars]…\n{tail}"},
         meta={**(result.meta or {}), "truncated": True, "truncated_chars": dropped},
         hint=TRUNCATE_HINT,
+        artifacts=artifacts,
     )
 
 
-def fit(result: ToolResult, budget: Budget = DEFAULT_BUDGET) -> ToolResult:
-    """把结果压进预算。逐级降级，任何一级满足就停。"""
+def fit(result: ToolResult, budget: Budget | None = None, *, name: str = "result") -> ToolResult:
+    """把结果压进预算。逐级降级，任何一级满足就停。
+
+    超预算的第一件事是落盘全量并用 ``artifacts`` 引用它，然后才降级：
+    先存后裁，就不会出现「模型看到一条 hint、但数据已经没了」。
+    没超预算就原封不动返回，连磁盘都不碰。
+    """
+    budget = budget or active_budget()
     if _within(result, budget):
         return result
-    compressed = _compress_rows(result, budget)
+    artifacts = _dump_artifact(name, serialize(result), budget)
+    compressed = _compress_rows(result, budget, artifacts)
     if compressed is not None:
         return compressed
-    clipped = _clip(result, budget)
+    clipped = _clip(result, budget, artifacts)
     if _within(clipped, budget):
         return clipped
-    return _preview(clipped, budget)
+    return _preview(clipped, budget, artifacts)
 
 
 # ---------------------------------------------------------------- 装饰器
@@ -248,7 +329,7 @@ def fit(result: ToolResult, budget: Budget = DEFAULT_BUDGET) -> ToolResult:
 ToolFunction = Callable[..., Coroutine[Any, Any, Any]]
 
 
-def envelope(fn: ToolFunction, *, budget: Budget = DEFAULT_BUDGET) -> ToolFunction:
+def envelope(fn: ToolFunction, *, budget: Budget | None = None) -> ToolFunction:
     """统一的工具出口：异常归一、预算控制、耗时日志都在这。
 
     工具函数应当返回 ``ToolResult``（想省事也可以直接返回 data，会被包成成功信封）。
@@ -283,7 +364,7 @@ def envelope(fn: ToolFunction, *, budget: Budget = DEFAULT_BUDGET) -> ToolFuncti
             result.error_type,
             elapsed_ms,
         )
-        return serialize(fit(result, budget))
+        return serialize(fit(result, budget or active_budget(), name=fn.__name__))
 
     # MCP 框架靠签名推断参数与返回类型；真正出站的是 JSON 字符串，所以把返回注解固定成 str
     wrapper.__signature__ = signature(fn).replace(return_annotation=str)  # type: ignore[attr-defined]

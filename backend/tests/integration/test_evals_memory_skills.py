@@ -9,8 +9,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from evals.memory.dataset import CASES, MEMORIES
-from evals.memory.run import build_store, evaluate
+from evals.memory.run import build_keeper, evaluate
 from evals.skills.lint import KNOWN_TOOLS, lint
+
+from autoparts.agent.memory import MemoryKeeper
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
 
@@ -27,7 +29,7 @@ def test_dataset_is_well_formed() -> None:
 
 
 def test_recall_of_an_exact_query_is_first() -> None:
-    metrics = evaluate(build_store(), cases=[CASES[0]])
+    metrics = evaluate(build_keeper(), cases=[CASES[0]])
 
     assert metrics["recall@5"] == 1.0
     assert metrics["mrr"] == 1.0
@@ -36,17 +38,11 @@ def test_recall_of_an_exact_query_is_first() -> None:
 def test_empty_recall_counts_as_a_miss() -> None:
     """召回为空时 MRR 不能算成 1（除零或默认命中都是错的）。"""
 
-    class Nothing:
-        def remember(self, text: str) -> object:  # pragma: no cover - 协议占位
-            return object()
+    class Nothing(MemoryKeeper):
+        def __init__(self) -> None:  # 不接后端：任何读取都返回空
+            super().__init__(None, "eval")
 
-        def recall(self, query: str, *, limit: int = 5) -> tuple[()]:
-            return ()
-
-        def all(self) -> tuple[()]:
-            return ()
-
-    metrics = evaluate(Nothing(), cases=[CASES[0]])  # type: ignore[arg-type]
+    metrics = evaluate(Nothing(), cases=[CASES[0]])
 
     assert metrics["recall@5"] == 0.0
     assert metrics["empty_rate"] == 1.0
@@ -55,7 +51,7 @@ def test_empty_recall_counts_as_a_miss() -> None:
 
 def test_repository_dataset_scores_are_in_a_plausible_range() -> None:
     """既不该满分会（说明数据集没难度），也不该崩到 0（说明召回坏了）。"""
-    metrics = evaluate(build_store())
+    metrics = evaluate(build_keeper())
 
     assert 0.5 <= metrics["recall@5"] <= 1.0
     assert metrics["empty_rate"] <= 0.3

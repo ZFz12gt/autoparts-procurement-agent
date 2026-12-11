@@ -16,6 +16,7 @@ from ...domain.enums import BrandLevel, CreditRating, SupplierStatus
 from ...domain.supplier import SupplierDraft
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
+from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
 from .base import as_param, page_of, param_id, param_text
 from .views import page_view, supplier_view
@@ -74,7 +75,7 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def supplier_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
-        size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        size: Annotated[int, Field(description=f"每页条数，{page_size_hint()}")] = 10,
         name: Annotated[str | None, Field(description="供应商名称，模糊匹配")] = None,
         status: Annotated[str | None, Field(description="合作状态，如「合作中」")] = None,
         credit_rating: Annotated[str | None, Field(description="信用等级 A/B/C/D")] = None,

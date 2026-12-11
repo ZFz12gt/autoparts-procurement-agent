@@ -15,6 +15,7 @@ import pytest
 from autoparts.agent.artifacts import InMemoryArtifactStore
 from autoparts.agent.sandbox import SandboxFile
 from autoparts.agent.skills import (
+    CATALOG_LIMIT,
     MAX_BODY,
     READ_TOOL,
     SkillResult,
@@ -181,7 +182,30 @@ def test_read_returns_the_body(tmp_path: Path) -> None:
 
     tools = tools_of(load_skills(tmp_path))
 
-    assert "正文内容" in tools["read_skill"].invoke({"name": "demo"})
+    assert "正文内容" in tools["read_skill"].invoke({"skill_id": "demo"})
+
+
+def test_read_skill_accepts_the_prefixed_id(tmp_path: Path) -> None:
+    """``list_skills`` 返回 ``builtin/demo``，模型原样传回来也必须能用。"""
+    write(tmp_path, "demo.md", skill_md())
+    tools = tools_of(load_skills(tmp_path))
+
+    payload = json.loads(tools["read_skill"].invoke({"skill_id": "builtin/demo"}))["data"]
+
+    assert payload["skill_id"] == "builtin/demo"
+    assert "正文内容" in payload["content"]
+
+
+def test_read_skill_returns_content_hash_and_execution_path(tmp_path: Path) -> None:
+    """与参考实现同字段：sha256 给前端做缓存，execution_path 告诉模型脚本挂在哪。"""
+    write(tmp_path, "demo.md", skill_md())
+    tools = tools_of(load_skills(tmp_path))
+
+    payload = json.loads(tools["read_skill"].invoke({"skill_id": "demo"}))["data"]
+
+    assert payload["complete"] is True
+    assert len(payload["sha256"]) == 64
+    assert payload["execution_path"] == "/skill"
 
 
 def test_unknown_skill_lists_the_available_ones(tmp_path: Path) -> None:
@@ -190,7 +214,7 @@ def test_unknown_skill_lists_the_available_ones(tmp_path: Path) -> None:
     tool = tools_of(load_skills(tmp_path))["read_skill"]
 
     with pytest.raises(ParamError) as excinfo:
-        tool.invoke({"name": "nope"})
+        tool.invoke({"skill_id": "nope"})
 
     assert "demo" in str(excinfo.value.to_dict()["hint"])
 
@@ -199,7 +223,7 @@ def test_unknown_skill_with_no_skills_at_all(tmp_path: Path) -> None:
     tool = tools_of(())["read_skill"]
 
     with pytest.raises(ParamError) as excinfo:
-        tool.invoke({"name": "anything"})
+        tool.invoke({"skill_id": "anything"})
 
     assert "当前没有可用技能" in str(excinfo.value.to_dict()["hint"])
 
@@ -254,7 +278,7 @@ def test_read_resource_returns_the_file(tmp_path: Path) -> None:
     tools = tools_of(load_skills(tmp_path))
 
     assert "型号,数量" in tools["read_skill_resource"].invoke(
-        {"name": "bundle", "path": "template.csv"}
+        {"skill_id": "bundle", "path": "template.csv"}
     )
 
 
@@ -264,9 +288,106 @@ def test_read_resource_rejects_paths_outside_the_skill(tmp_path: Path) -> None:
     tools = tools_of(load_skills(tmp_path))
 
     with pytest.raises(ParamError) as excinfo:
-        tools["read_skill_resource"].invoke({"name": "bundle", "path": "../../etc/passwd"})
+        tools["read_skill_resource"].invoke({"skill_id": "bundle", "path": "../../etc/passwd"})
 
     assert "template.csv" in str(excinfo.value.to_dict()["hint"])
+
+
+# ---------------------------------------------------------------- 渐进披露分页
+
+
+def write_many(root: Path, count: int) -> None:
+    for index in range(count):
+        write(root, f"skill-{index:02d}.md", skill_md(f"skill-{index:02d}", f"第 {index} 份"))
+
+
+def test_list_skills_pages_with_next_offset(tmp_path: Path) -> None:
+    write_many(tmp_path, 5)
+    tools = tools_of(load_skills(tmp_path))
+
+    first = json.loads(tools["list_skills"].invoke({"limit": 2}))
+    page = first["data"]
+    assert [item["name"] for item in page["skills"]] == ["skill-00", "skill-01"]
+    assert page["total"] == 5
+    assert page["next_offset"] == 2
+
+    last = json.loads(tools["list_skills"].invoke({"offset": 4, "limit": 2}))
+    assert [item["name"] for item in last["data"]["skills"]] == ["skill-04"]
+    assert last["data"]["next_offset"] is None
+
+
+def test_list_skills_filters_by_query(tmp_path: Path) -> None:
+    write_many(tmp_path, 3)
+    write(tmp_path, "special.md", skill_md("special", "供应商准入手册"))
+    tools = tools_of(load_skills(tmp_path))
+
+    page = json.loads(tools["list_skills"].invoke({"query": "准入"}))["data"]
+
+    assert [item["name"] for item in page["skills"]] == ["special"]
+    assert page["total"] == 1
+
+
+def test_list_skills_rejects_bad_pagination(tmp_path: Path) -> None:
+    write_many(tmp_path, 2)
+    tools = tools_of(load_skills(tmp_path))
+
+    with pytest.raises(ParamError):
+        tools["list_skills"].invoke({"offset": -1})
+    with pytest.raises(ParamError):
+        tools["list_skills"].invoke({"limit": 0})
+    with pytest.raises(ParamError):
+        tools["list_skills"].invoke({"query": "字" * 201})
+
+
+def test_read_resource_pages_large_files(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    (tmp_path / "bundle" / "long.txt").write_text("甲乙丙丁戊己庚辛" * 4, encoding="utf-8")
+    tools = tools_of(load_skills(tmp_path))
+
+    first = json.loads(
+        tools["read_skill_resource"].invoke(
+            {"skill_id": "bundle", "path": "long.txt", "max_chars": 10}
+        )
+    )["data"]
+    assert first["content"] == "甲乙丙丁戊己庚辛甲乙"
+    assert first["total_chars"] == 32
+    assert first["complete"] is False
+    assert first["next_offset"] == 10
+
+    rest = json.loads(
+        tools["read_skill_resource"].invoke(
+            {
+                "skill_id": "bundle",
+                "path": "long.txt",
+                "offset": first["next_offset"],
+                "max_chars": 100,
+            }
+        )
+    )["data"]
+    assert rest["complete"] is True
+    assert rest["next_offset"] is None
+
+
+def test_read_resource_rejects_offset_beyond_the_file(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    with pytest.raises(ParamError) as excinfo:
+        tools["read_skill_resource"].invoke(
+            {"skill_id": "bundle", "path": "template.csv", "offset": 99}
+        )
+
+    assert "next_offset" in str(excinfo.value.to_dict()["hint"])
+
+
+def test_read_resource_rejects_bad_range(tmp_path: Path) -> None:
+    write_bundle(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    with pytest.raises(ParamError):
+        tools["read_skill_resource"].invoke(
+            {"skill_id": "bundle", "path": "template.csv", "max_chars": 0}
+        )
 
 
 def test_run_skill_is_not_registered_without_a_runner(tmp_path: Path) -> None:
@@ -285,7 +406,7 @@ def test_run_skill_requires_a_runtime_declaration(tmp_path: Path) -> None:
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     with pytest.raises(ParamError):
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+        asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
 
 
 def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> None:
@@ -305,7 +426,9 @@ def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> N
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     payload = json.loads(
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle", "params": {"url": "https://x"}}))
+        asyncio.run(
+            tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {"url": "https://x"}})
+        )
     )
 
     assert payload["data"]["output"] == "抓完了"
@@ -327,7 +450,7 @@ def test_run_skill_network_is_only_what_the_skill_declares(tmp_path: Path) -> No
         return SkillResult(0, "ok")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
-    asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+    asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
 
     assert seen[0].network is True
 
@@ -342,7 +465,7 @@ def test_run_skill_refuses_an_entry_outside_the_skill_directory(tmp_path: Path) 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     with pytest.raises(ParamError):
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+        asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
 
 
 def test_run_skill_reports_a_missing_script(tmp_path: Path) -> None:
@@ -354,15 +477,13 @@ def test_run_skill_reports_a_missing_script(tmp_path: Path) -> None:
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     with pytest.raises(ParamError):
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+        asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
 
 
 def test_run_skill_validates_params(tmp_path: Path) -> None:
     write_bundle(
         tmp_path,
-        runtime=(
-            "runtime:\n  entry: run.py\n  params:\n    url: {required: true}\n"
-        ),
+        runtime=("runtime:\n  entry: run.py\n  params:\n    url: {required: true}\n"),
     )
 
     async def runner(_run: SkillRun) -> SkillResult:
@@ -371,10 +492,10 @@ def test_run_skill_validates_params(tmp_path: Path) -> None:
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     with pytest.raises(ParamError):
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle", "params": {}}))
+        asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {}}))
     with pytest.raises(ParamError):
         asyncio.run(
-            tools["run_skill"].ainvoke({"name": "bundle", "params": {"url": "x", "evil": "y"}})
+            tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {"url": "x", "evil": "y"}})
         )
 
 
@@ -399,12 +520,9 @@ def test_run_skill_stores_declared_artifacts(tmp_path: Path) -> None:
         )
 
     tools = {
-        tool.name: tool
-        for tool in skill_tools(load_skills(tmp_path), runner=runner, store=store)
+        tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner, store=store)
     }
-    payload = json.loads(
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
-    )
+    payload = json.loads(asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"})))
 
     # 执行器要知道该收集产物，否则 /output 根本不会挂上去
     assert seen[0].artifacts == ("*.png",)
@@ -416,20 +534,16 @@ def test_run_skill_stores_declared_artifacts(tmp_path: Path) -> None:
 
 def test_run_skill_warns_when_declared_artifacts_are_missing(tmp_path: Path) -> None:
     """写了 artifacts 却什么都没产出：几乎总是脚本把文件写到了 /output 之外。"""
-    write_bundle(
-        tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n"
-    )
+    write_bundle(tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n")
 
     async def runner(_run: SkillRun) -> SkillResult:
         return SkillResult(0, "ok")
 
     tools = {
         tool.name: tool
-        for tool in skill_tools(
-            load_skills(tmp_path), runner=runner, store=InMemoryArtifactStore()
-        )
+        for tool in skill_tools(load_skills(tmp_path), runner=runner, store=InMemoryArtifactStore())
     }
-    payload = json.loads(asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"})))
+    payload = json.loads(asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"})))
 
     assert "artifacts" not in payload["data"]
     assert "/output" in payload["data"]["warning"]
@@ -437,9 +551,7 @@ def test_run_skill_warns_when_declared_artifacts_are_missing(tmp_path: Path) -> 
 
 def test_run_skill_refuses_to_drop_artifacts_silently(tmp_path: Path) -> None:
     """没配产物存储就报错：静默丢弃等于骗模型「文件已经给用户了」。"""
-    write_bundle(
-        tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n"
-    )
+    write_bundle(tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n")
 
     async def runner(_run: SkillRun) -> SkillResult:
         return SkillResult(0, "ok", (SandboxFile("chart.png", b"x"),))
@@ -450,4 +562,47 @@ def test_run_skill_refuses_to_drop_artifacts_silently(tmp_path: Path) -> None:
     }
 
     with pytest.raises(ParamError):
-        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+        asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
+
+
+# ---------------------------------------------------------------- 资源与索引边界
+
+
+def test_resources_skip_binaries_and_secrets(tmp_path: Path) -> None:
+    """资源列表会直接展给模型：二进制读完是「系统错误」，凭证读完是泄漏。"""
+    write_bundle(tmp_path)
+    home = tmp_path / "bundle"
+    (home / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (home / "credentials.json").write_text('{"token": "x"}', encoding="utf-8")
+    (home / "secrets.json").write_text('{"token": "x"}', encoding="utf-8")
+    (home / ".env").write_text("KEY=x", encoding="utf-8")
+
+    (skill,) = load_skills(tmp_path)
+
+    assert skill.resources == ("run.py", "template.csv")
+
+
+def test_index_caps_its_size_and_points_at_list_skills(tmp_path: Path) -> None:
+    """技能多了以后索引本身也会变成预算黑洞：超了要提示去搜索，而不是硬塞。"""
+    for index in range(80):
+        write(
+            tmp_path,
+            f"skill-{index:02d}.md",
+            f"---\nname: skill-{index:02d}\ndescription: {'长描述' * 20}\n---\n\n正文\n",
+        )
+
+    prompt = index_prompt(load_skills(tmp_path))
+
+    assert len(prompt) <= CATALOG_LIMIT + 200
+    assert "list_skills" in prompt
+    assert "/80 项" in prompt
+
+
+def test_index_is_complete_when_it_fits(tmp_path: Path) -> None:
+    """没超限时不该出现「显示 x/y 项」的尾巴，否则模型以为还得去翻页。"""
+    write_bundle(tmp_path)
+
+    prompt = index_prompt(load_skills(tmp_path))
+
+    assert "builtin/bundle" in prompt
+    assert "目录显示" not in prompt

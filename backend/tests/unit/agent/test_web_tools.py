@@ -124,6 +124,28 @@ async def test_long_page_is_truncated() -> None:
     assert payload["data"]["truncated"] is True
 
 
+async def test_fetch_honours_an_explicit_max_chars() -> None:
+    get, _ = fake_network(body="<p>" + "字" * 500 + "</p>")
+    tool = fetch_tool(get)
+
+    payload = json.loads(await tool.ainvoke({"url": "https://example.com/long", "max_chars": 100}))
+
+    assert len(payload["data"]["text"]) == 100
+    assert payload["data"]["truncated"] is True
+
+
+async def test_fetch_clamps_a_silly_max_chars() -> None:
+    """模型给个负数或天文数字时不能炸，也不能真把整站搬回来。"""
+    get, _ = fake_network(body="<p>" + "字" * 500 + "</p>")
+    tool = fetch_tool(get)
+
+    tiny = json.loads(await tool.ainvoke({"url": "https://example.com/a", "max_chars": -5}))
+    huge = json.loads(await tool.ainvoke({"url": "https://example.com/b", "max_chars": 10**9}))
+
+    assert len(tiny["data"]["text"]) == 1
+    assert len(huge["data"]["text"]) == 500
+
+
 async def test_http_error_becomes_a_failure_envelope() -> None:
     get, _ = fake_network(status=404, body="not found")
     tool = fetch_tool(get)

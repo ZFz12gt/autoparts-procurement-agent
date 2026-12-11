@@ -10,11 +10,23 @@ token，而 90% 的提问用不到。
 | 步 | 模型看到什么 | 工具 |
 |---|---|---|
 | 1 | 系统提示里只有**索引**：名字 + 一句话 | （自动注入） |
-| 2 | 需要时读正文 | `read_skill(name)` |
-| 3 | 多文件技能再读资源（模板、样例、脚本） | `read_skill_resource(name, path)` |
-| 4 | 声明了 `runtime` 的技能在沙箱里跑 | `run_skill(name, params)` |
+| 2 | 需要时读正文 | `read_skill(skill_id)`（`builtin/<名字>`，裸名字也认） |
+| 3 | 多文件技能再读资源（模板、样例、脚本） | `read_skill_resource(skill_id, path, offset, max_chars)` |
+| 4 | 声明了 `runtime` 的技能在沙箱里跑 | `run_skill(skill_id, params)` |
 
 索引里**不放正文**，这一步是整套设计的意义所在：正文只在这一轮出现，下一轮不再占预算。
+
+技能多了以后，索引也不是“一次全看”：`list_skills(query, offset, limit)` 按关键词分页，
+返回 `total` 与 `next_offset`，没看完就接着翻。`read_skill_resource` 同理——
+默认一次读完（12000 字符），超长资源按 `offset` 分片，`next_offset` 为空才算读完。
+
+资源只发明文文本（`.md`/`.csv`/`.py`/`.json` 等）并跳过 `credentials.json`、`secrets.json`、
+`.env` 这类凭证名：这份列表会直接展给模型，读得到就等于泄漏。索引总量封顶 8000 字，
+超出时末尾会提示「目录显示 x/y 项，其余用 `list_skills` 搜索翻页」。
+
+读取类工具统一返回 `skill_id` / `content` / `complete` / `sha256` / `execution_path`：
+`sha256` 供前端做缓存与去重，`execution_path` 是 `run_skill` 里脚本的真实位置
+（技能目录只读挂到沙箱 `/skill`，不返回宿主路径）。
 
 ## 两种布局
 
@@ -91,4 +103,5 @@ cd backend && uv run pytest tests/unit/agent/test_skills.py -q
 ```
 
 覆盖：仓库自带技能可解析、名字非法/缺 description/正文为空会被跳过、索引里没有正文、
-资源越界被拒、`run_skill` 参数校验与命令拼装、产物按模式收集与存储。
+资源越界被拒、`list_skills` 分页与关键词筛选、`read_skill_resource` 按 offset 续读、
+`run_skill` 参数校验与命令拼装、产物按模式收集与存储。

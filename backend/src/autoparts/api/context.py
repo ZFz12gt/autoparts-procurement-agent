@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from langchain_core.tools import BaseTool
@@ -20,7 +20,7 @@ from ..agent.artifacts import ArtifactStore
 from ..agent.harness.config import HarnessConfig
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.harness.router import Classifier
-from ..agent.memory import MemoryStore
+from ..agent.memory import MemoryBackend
 from ..agent.runtime import AgentRuntime
 from ..agent.skills import Skill
 from ..agent.tracing import TraceStore
@@ -39,10 +39,12 @@ class AppContext:
     store: AsyncConversationStore
     agent: AgentRuntime
     harness: HarnessConfig
-    memory: MemoryStore
+    memory: MemoryBackend
     artifacts: ArtifactStore
     traces: TraceStore
     skills: tuple[Skill, ...] = ()
+    #: 追踪回调（Langfuse）。空元组 = 不追踪，行为与没有这个能力时一致。
+    callbacks: tuple[Any, ...] = ()
     reviewer: ReviewGate | None = None
     #: 混合路由的分类器；None 表示只用本地规则
     classifier: Classifier | None = None

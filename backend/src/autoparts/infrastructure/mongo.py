@@ -242,13 +242,12 @@ def open_mongo(uri: str, db_name: str, *, timeout_ms: int = 3000) -> MongoStores
 def ensure_indexes(stores: MongoStores) -> None:
     """建索引（幂等）。会话量小时无所谓，但「查最近 50 条」是最常见的查询。
 
-    记忆的两条索引也在这里建：唯一索引是「同一句话只存一份」的**唯一**保障，
-    靠应用层先查再写会在并发下漏掉；时间索引供淘汰与排序。
+    记忆文档按 ``namespace`` 扫描（情节摘要就是「某用户某类记忆」，一次查一批）：
+    文档 `_id` 已经是「命名空间 + key」，唯一性由主键保证，不需要额外唯一索引。
     """
     db = stores.client[stores.db_name]
     db.checkpoints.create_index([("thread_id", ASCENDING)])
-    db[MEMORIES].create_index([("user_id", ASCENDING), ("text", ASCENDING)], unique=True)
-    db[MEMORIES].create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    db[MEMORIES].create_index([("namespace", ASCENDING), ("key", ASCENDING)])
     # 产物只按「我的、按时间排」查：「列最近的」和「淘汰最旧的」都走这一条。
     # 把 _id 带进索引是因为排序的第二键就是它：少了它，同一毫秒的两份产物
     # 每次都重新排序，顺序还会在两次调用之间变。

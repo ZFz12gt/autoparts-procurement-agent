@@ -10,19 +10,22 @@
 | 能力 | 说明 |
 | --- | --- |
 | 23 个 MCP 工具 | 零部件 5 / 供应商 5 / 库存 6 / 订单 7（另有 1 个 `server_info` 排障用） |
+| 工具结果预算 | 超预算先压行数、再截长字符串、最后给预览；每一级都不破坏 JSON，并把**全量结果落盘**、信封里用 `artifacts` 给路径（配 `TOOL_RESULT_DUMP_DIR` 才开） |
 | 四阶段 Harness | 规划 → 执行 → 审查 → 完成，阶段是**图状态**，前端进度条读它 |
-| 人工审批（HITL） | 8 个写工具执行前 `interrupt`，等人批准；拒绝不抛异常，模型能向用户解释 |
+| 人工审批（HITL） | 8 个写工具执行前 `interrupt`，等人批准；拒绝不抛异常，模型能向用户解释。可写子 Agent 的写操作走同一张审批卡，YAML 的 `interrupt_on.<工具>.allowed_decisions` 可按工具收窄按钮（approve/reject/edit） |
 | 缺字段补全 | 必要参数缺失时返回表单规格，前端渲染输入框，用户填完再继续 |
 | Rubric 评审 | 评审标准按「不可覆盖的底线 + 任务模板 + 本次勾选项」临时拼；寒暄与单一概念定义不评审；回答不达标打回重做，执行后按工具记录升级（写操作/工具失败/跨数据源/委派）；超时或报错一律放行 |
 | 调用上限 | 单轮最多 30 次工具调用，超限给出可读的失败信封而不是无限循环 |
-| 长期记忆 | 跨会话记稳定偏好（「下单默认现结」），按提问召回注入 |
-| Skills | 8 份操作手册：索引进提示词，正文 `read_skill`、资源 `read_skill_resource` 按需加载；`web-scraper` / `web-content-fetcher` 声明了 `runtime`，可在沙箱内 `run_skill` 执行（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
-| 子 Agent | 多步统计交给只读分析子 Agent，上下文只回一段结论 |
+| 上下文压缩 | 超过 `SUMMARY_TRIGGER_TOKENS`（默认 48k）自动摘要旧消息、保留最近 20 条，AI/Tool 成对不拆 |
+| 悬空调用补洞 | 每次模型调用前扫历史：AI 声明了 `tool_calls` 但缺工具结果时补一条「未执行」失败信封，避免 OpenAI 兼容协议直接 400（拒绝/超限/异常本来就都会写 ToolMessage，这条是给崩溃与残留兜底） |
+| 长期记忆 | 每位用户两份文档：偏好字典（稳定偏好 + 最近提问/供应商 + `remember(content, key, memory_type)` 备注）+ 每会话一条情节摘要。注入走 `wrap_model_call` 改写**系统提示**（不落历史），只放稳定偏好与近 7 天任务（≤4000 字、按 TTL 缓存）；更早的用 `read_memory` 检索。抽取是纯规则、零模型调用；旧版「一条偏好一行」的数据启动时自动并入 |
+| Skills | 8 份操作手册：索引进提示词，正文 `read_skill(skill_id)`、资源 `read_skill_resource(skill_id, path, offset, max_chars)` 按需加载（返回 `content`/`complete`/`sha256`/`execution_path`）；`list_skills` 支持关键词分页；`web-scraper` / `web-content-fetcher` 声明了 `runtime`，可在沙箱内 `run_skill(skill_id, params)` 执行；资源只发明文文本后缀、跳过凭证名文件，索引总量封顶 8000 字（超了提示用 `list_skills` 翻页）（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
+| 子 Agent | 分析类只读（多步统计只回一段结论）；事务类（`procurement-order`）声明 `writable` 后可下单/改单，但写操作同样要审批（见 [docs/ADR/0009-writable-subagents.md](docs/ADR/0009-writable-subagents.md)） |
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only --cap-drop ALL` + 自定义 seccomp 允许表的容器里算数，不降级到宿主执行 |
 | 沙箱工作区 | 按用户分目录的跨轮草稿区，挂到容器 `/work`：模型可以「写脚本 → 跑 → 改一行 → 再跑」，容器仍然一次性 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
-| 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) |
+| 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。另有结构化埋点 `event()` / `@measured()`（`memory.inject`、`memory.refresh`、`memory.update` 等），配 `LANGFUSE_*` 且装了 `langfuse` 包时整轮上报 |
 | 评测 | 业务 18 条 + 边界 18 条、记忆召回、技能渐进披露、trace 汇总四套；见 [backend/evals/README.md](backend/evals/README.md) |
 
 ## 架构
