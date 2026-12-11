@@ -57,6 +57,9 @@ class ReviewOutcome:
     reason: str = ""
     latency_ms: int = 0
     by: str = "rules"
+    #: 逐条标准的命中情况：``[{"text": 标准, "satisfied": bool}]``。
+    #: 拿不到就空——只给结论不给依据，用户无法判断「它到底按什么标准打回」。
+    criteria: tuple[dict[str, Any], ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -73,7 +76,10 @@ class ChatInvoker(Protocol):
 GRADER_PROMPT = """你是采购系统的评审员。判断「回答」是否满足「验收标准」。
 
 只输出一个 JSON 对象，不要任何解释：
-{{"verdict": "pass" 或 "revise", "reason": "一句话说明原因"}}
+{{"verdict": "pass" 或 "revise", "reason": "一句话说明原因",
+  "criteria": [{{"index": 1, "satisfied": true}}, ...]}}
+
+``criteria`` 按验收标准的序号逐条给判断（1 开始），不要多写不要少写。
 
 判断原则：
 - 验收标准里明确要求的事实缺失（例如要求金额却没给金额）→ revise；
@@ -145,10 +151,10 @@ class ReviewGate:
             logger.warning("review grader failed: %s", exc)
             return _degraded(started, f"评审异常：{exc}")
 
-        return _parse_outcome(response, started)
+        return _parse_outcome(response, started, rubric)
 
 
-def _parse_outcome(response: Any, started: float) -> ReviewOutcome:
+def _parse_outcome(response: Any, started: float, rubric: str = "") -> ReviewOutcome:
     """解析模型输出。看不懂就放行——见模块文档里的理由。"""
     text = getattr(response, "content", response)
     if not isinstance(text, str):
@@ -165,12 +171,47 @@ def _parse_outcome(response: Any, started: float) -> ReviewOutcome:
 
     verdict = str(payload.get("verdict", "")).strip().lower()
     reason = str(payload.get("reason", "")).strip()
+    criteria = _criteria_of(payload.get("criteria"), rubric)
     latency = int((time.perf_counter() - started) * 1000)
     if verdict == "revise":
-        return ReviewOutcome(Verdict.REVISE, reason or "回答未满足验收标准", latency, by="model")
+        return ReviewOutcome(
+            Verdict.REVISE,
+            reason or "回答未满足验收标准",
+            latency,
+            by="model",
+            criteria=criteria,
+        )
     if verdict == "pass":
-        return ReviewOutcome(Verdict.PASS, reason or "评审通过", latency, by="model")
+        return ReviewOutcome(
+            Verdict.PASS, reason or "评审通过", latency, by="model", criteria=criteria
+        )
     return _degraded(started, f"评审给出未知判定 {verdict!r}，放行")
+
+
+def _criteria_of(raw: object, rubric: str) -> tuple[dict[str, Any], ...]:
+    """把模型给的逐条判断与验收标准原文对上。
+
+    对不上就丢掉那一条——序号错位的 criteria 比没有 criteria 更误导人。
+    """
+    if not isinstance(raw, list):
+        return ()
+    lines = [
+        line.strip()
+        for line in rubric.splitlines()
+        if line.strip() and line.strip()[0].isdigit()
+    ]
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        index = entry.get("index")
+        satisfied = entry.get("satisfied")
+        if not isinstance(index, int) or not isinstance(satisfied, bool):
+            continue
+        if not 1 <= index <= len(lines):
+            continue
+        items.append({"index": index, "text": lines[index - 1], "satisfied": satisfied})
+    return tuple(items)
 
 
 def _degraded(started: float, reason: str) -> ReviewOutcome:

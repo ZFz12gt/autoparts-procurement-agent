@@ -29,6 +29,7 @@ from langchain_core.tools import BaseTool
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
 from ..memory import MemoryStore, format_memories
+from ..request_scope import current_user
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .circuit_breaker import CircuitBreakerMiddleware
@@ -217,7 +218,8 @@ class MemoryRecallMiddleware(AgentMiddleware):
         question = _last_user_text(state)
         if not question:
             return None
-        records = self._store.recall(question, limit=self._limit)
+        # 身份来自 ContextVar，不来自工具参数：模型改不了「这是谁的记忆」
+        records = self._store.recall(question, user_id=current_user(), limit=self._limit)
         if not records:
             return None
         return {"messages": [SystemMessage(content=f"{TAG}\n{format_memories(records)}")]}
@@ -270,10 +272,10 @@ def _last_user_text(state: Any) -> str:
 
 
 def _decision_of(state: Any, config: HarnessConfig) -> RouteDecision:
-    for message in _messages_of(state):
-        if isinstance(message, HumanMessage) and isinstance(message.content, str):
-            return route(message.content, config)
-    return route("", config)
+    """本轮的任务类型。取**最近**一条用户消息：取第一条的话，第二句以后的提问
+    永远按开场那句分类，注入的「本轮任务类型」和评审触发都会选错分支。"""
+    text = _last_user_text(state)
+    return route(text, config) if text else route("", config)
 
 
 def _needs_review(state: Any, config: HarnessConfig) -> bool:

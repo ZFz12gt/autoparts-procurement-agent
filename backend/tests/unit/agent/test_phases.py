@@ -2,6 +2,11 @@
 
 阶段错乱是最难查的一类问题：用户看到进度条倒退、或者「已完成」之后还在跑工具。
 所以这里把每条合法/非法迁移都钉一遍，包括「同一阶段重复触发」这种中间件里真实会发生的事。
+
+两条容易搞反的规则：
+- ``result → planning`` 是**合法**的：阶段跟着 thread_id 持久化，不放开这条边，
+  第二次提问就会被卡在「已完成」上；
+- ``thinking`` 不是 DSL 阶段（不进 harness.yaml），只用于流开始前的 SSE 首帧。
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ def path_to(phase: Phase | None) -> tuple[Phase, ...]:
     """走到某阶段的一条合法路径（用来构造用例的初始状态）。"""
     routes: dict[Phase | None, tuple[Phase, ...]] = {
         None: (),
+        Phase.THINKING: (Phase.THINKING,),
         Phase.PLANNING: (Phase.PLANNING,),
         Phase.EXECUTING: (Phase.PLANNING, Phase.EXECUTING),
         Phase.REVIEWING: (Phase.PLANNING, Phase.EXECUTING, Phase.REVIEWING),
@@ -80,16 +86,30 @@ def test_same_phase_is_a_noop() -> None:
     assert machine.history == [Phase.PLANNING, Phase.EXECUTING]
 
 
+def test_new_turn_returns_to_planning() -> None:
+    """阶段按 thread_id 持久化：第二轮必须能从 result 回到 planning。
+
+    不放这条边时迁移会被宽恕（只打一行 warning），于是进度条从第二轮起永远卡在
+    「已完成」——用户看不出错，只觉得系统变蠢了。
+    """
+    machine = machine_at(*(PHASE_ORDER))
+
+    machine.advance(Phase.PLANNING)
+
+    assert machine.phase is Phase.PLANNING
+    assert machine.is_done is False
+
+
 @pytest.mark.parametrize(
     ("start", "target"),
     [
         (None, Phase.EXECUTING),  # 没规划就执行
         (None, Phase.RESULT),  # 没干任何事就出结果
+        (Phase.THINKING, Phase.EXECUTING),  # 想过就直接执行
         (Phase.PLANNING, Phase.RESULT),  # 规划完直接宣布完成
         (Phase.PLANNING, Phase.REVIEWING),  # 还没执行就评审
         (Phase.EXECUTING, Phase.PLANNING),  # 执行中回头重新规划
         (Phase.REVIEWING, Phase.PLANNING),  # 评审中回头重新规划
-        (Phase.RESULT, Phase.PLANNING),  # 结束后重开
         (Phase.RESULT, Phase.EXECUTING),
     ],
 )
@@ -114,13 +134,14 @@ def test_error_message_lists_allowed_next_steps() -> None:
     assert "result" in excinfo.value.hint
 
 
-def test_terminal_phase_says_so() -> None:
+def test_terminal_phase_lists_what_is_still_allowed() -> None:
     machine = machine_at(*(PHASE_ORDER))
 
     with pytest.raises(BusinessError) as excinfo:
         machine.advance(Phase.EXECUTING)
 
-    assert "终态" in excinfo.value.hint
+    assert "planning" in excinfo.value.hint
+    assert "已无可走的下一步" not in excinfo.value.hint
 
 
 def test_transition_table_covers_every_phase() -> None:
@@ -128,20 +149,29 @@ def test_transition_table_covers_every_phase() -> None:
     for phase in PHASE_ORDER:
         assert phase in ALLOWED_TRANSITIONS
 
-    assert ALLOWED_TRANSITIONS[None] == frozenset({Phase.PLANNING})
-    assert ALLOWED_TRANSITIONS[Phase.RESULT] == frozenset()
+    assert ALLOWED_TRANSITIONS[None] == frozenset({Phase.THINKING, Phase.PLANNING})
+    assert ALLOWED_TRANSITIONS[Phase.THINKING] == frozenset({Phase.PLANNING})
+    assert ALLOWED_TRANSITIONS[Phase.RESULT] == frozenset({Phase.PLANNING, Phase.RESULT})
 
 
 def test_labels_are_chinese_and_complete() -> None:
-    assert set(PHASE_LABELS) == set(PHASE_ORDER)
+    """每个阶段都要有中文标签；thinking 不参与 yaml 校验，但也要能展示。"""
+    assert set(PHASE_ORDER) <= set(PHASE_LABELS)
+    assert Phase.THINKING in PHASE_LABELS
     assert all(label and not label.isascii() for label in PHASE_LABELS.values())
 
 
+def test_thinking_is_not_a_dsl_phase() -> None:
+    """harness.yaml 只校验这四个阶段；thinking 加进去会让所有已有配置变成非法。"""
+    assert Phase.THINKING not in PHASE_ORDER
+
+
 def test_accepted_phase_name_as_string() -> None:
-    """阶段值可能来自配置/事件字符串：收下它，但只认枚举里的那四个。"""
+    """阶段值可能来自配置/事件字符串：收下它，但只认枚举里的那几个。"""
     machine = PhaseMachine()
 
     assert machine.advance(Phase("planning")) is Phase.PLANNING  # type: ignore[arg-type]
+    assert Phase("thinking") is Phase.THINKING
 
     with pytest.raises(ValueError):
-        machine.advance(Phase("thinking"))  # type: ignore[arg-type]
+        machine.advance(Phase("nope"))  # type: ignore[arg-type]

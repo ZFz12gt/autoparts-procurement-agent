@@ -5,11 +5,13 @@
 把阶段藏进提示词里让模型自己声明，等于让被监督者报告自己的进度。
 
 几条刻意的规则：
-- **规划只有一个入口**：还没开始时才允许进入 planning，避免一个回合里反复「重新规划」。
+- **规划有两个入口**：回合开始（未开始 → planning），以及上一轮的 result。
+  阶段跟着 ``thread_id`` 持久化，不放开 result → planning 的话，第二次提问就永远
+  停在「已完成」，进度条再也动不了。
 - **执行可以直接到结果**：不是每个问题都值得评审（「你好」也要走 grader 是浪费）。
 - **评审可以打回执行**：这是回路的意义。打回不是失败，是「重做一次」。
-- **结果态是终态**：结束后不允许再流转，想继续就开新一轮——否则历史里会出现
-  两个 result 之间的悬空阶段。
+- **thinking 是流开始前的占位态**：前端已经收到连接、但 before_agent 还没跑。
+  它不是 DSL 阶段（不进 harness.yaml 的 phases 列表），只用于 SSE 的首帧。
 
 非法流转一律抛 BusinessError（带允许的下一步），而不是静默纠正：静默纠正会让
 「阶段不对」这种 bug 在日志里完全看不出来。
@@ -34,6 +36,8 @@ __all__ = [
 class Phase(StrEnum):
     """阶段值。与 SSE 事件里的 ``phase`` 字段一一对应，前端按这个值选样式。"""
 
+    #: 流已开始、模型还没开始干活。不是 DSL 阶段，不参与 yaml 校验。
+    THINKING = "thinking"
     PLANNING = "planning"
     EXECUTING = "executing"
     REVIEWING = "reviewing"
@@ -47,7 +51,12 @@ PHASE_ORDER: tuple[Phase, ...] = (
     Phase.RESULT,
 )
 
+#: 展示顺序。``PHASE_ORDER`` 只含 DSL 的四个阶段（yaml 要照着它校验），
+#: 但排序/报错文案里也要给 thinking 一个位置。
+_SORT_ORDER: tuple[Phase, ...] = (Phase.THINKING, *PHASE_ORDER)
+
 PHASE_LABELS: dict[Phase, str] = {
+    Phase.THINKING: "思考中",
     Phase.PLANNING: "规划中",
     Phase.EXECUTING: "执行中",
     Phase.REVIEWING: "审查中",
@@ -57,11 +66,14 @@ PHASE_LABELS: dict[Phase, str] = {
 #: 允许的迁移表。写成显式表而不是 if-else：加阶段时忘了配转换会变成 KeyError，
 #: 而不是一个悄悄放行的默认分支。
 ALLOWED_TRANSITIONS: dict[Phase | None, frozenset[Phase]] = {
-    None: frozenset({Phase.PLANNING}),
+    None: frozenset({Phase.THINKING, Phase.PLANNING}),  # 新会话首轮
+    Phase.THINKING: frozenset({Phase.PLANNING}),  # 仅流刚开始
     Phase.PLANNING: frozenset({Phase.EXECUTING}),
     Phase.EXECUTING: frozenset({Phase.REVIEWING, Phase.RESULT}),
     Phase.REVIEWING: frozenset({Phase.EXECUTING, Phase.RESULT}),
-    Phase.RESULT: frozenset(),
+    # 新一轮对话回到 planning：阶段按 thread_id 持久化，不放开这条边，
+    # 第二次提问就会被卡在 result 上（迁移失败只在日志里留一行 warning）。
+    Phase.RESULT: frozenset({Phase.PLANNING, Phase.RESULT}),
 }
 
 
@@ -104,5 +116,5 @@ class PhaseMachine:
     def _names(phases: frozenset[Phase]) -> str:
         return "、".join(
             f"{phase.value}({PHASE_LABELS[phase]})"
-            for phase in sorted(phases, key=PHASE_ORDER.index)
-        ) or "无（已是终态）"
+            for phase in sorted(phases, key=_SORT_ORDER.index)
+        ) or "无（无可走的下一步）"

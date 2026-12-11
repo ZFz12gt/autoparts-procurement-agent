@@ -10,8 +10,11 @@
 评审触发的取舍：
 - 写操作（订单）必须评审：错一单的代价远大于一次 grader 调用；
 - 分析类必须评审：结论有没有数据支撑，只有回头看才知道；
-- 单点查询（库存/供应商）默认不评审：模型只要照抄工具返回就是对的；
-- 但**长问题**一律评审：长问题通常意味着多步推理，风险不按类型分布。
+- 其它类型一旦命中关键词也评审：「查一下 A 供应商信用」六个字也要评审；
+- 落在 DEFAULT 里的动作词（生成/导出/执行/安装…）同样触发评审；
+- 都没有命中的末被一道长度阈值兑住：长问题通常意味着多步推理。
+
+宁可多评审一次，也不要漏掉一个写操作。
 """
 
 from __future__ import annotations
@@ -58,6 +61,21 @@ _PRIORITY: tuple[TaskType, ...] = (
 #: 无论多短都必须评审的任务类型。
 _ALWAYS_REVIEWED = frozenset({TaskType.ORDER, TaskType.ANALYSIS})
 
+#: 触发词。命中任意一个就要评审。
+#:
+#: 为什么要这张表：任务类型词表只能盖住「库存/供应商/订单/分析」这四类，而真正需要
+#: 回头看一眼的还有「生成报告」「导出文件」「安装脚本」这些落在 DEFAULT 里的动作。
+#: 只看长度阈值不够——「统计库存预警」
+#: 只有六个字，恰好低于阈值，就这么白白跳过评审。
+_DEFAULT_REVIEW_TRIGGER_KEYWORDS: tuple[str, ...] = (
+    "查询", "搜索", "获取", "列出", "统计", "分析", "对比", "比较", "评估",
+    "报表", "报告", "图表", "下单", "采购", "订单", "审批", "创建", "修改", "删除",
+    "库存", "入库", "出库", "盘点", "预警", "供应商", "供货", "价格", "报价",
+    "生成", "导出", "下载", "上传", "安装", "配置", "执行", "调用", "脚本", "代码",
+    "文件", "批量", "验证", "检查", "审查", "复核", "评审", "验收", "完整", "详细",
+    "请帮我做",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class RouteDecision:
@@ -96,6 +114,12 @@ def should_review(task_type: TaskType, message: str, config: HarnessConfig) -> b
     if is_trivial(message):
         return False
     if task_type in _ALWAYS_REVIEWED:
+        return True
+    # 命中了已知任务类型（inventory/supplier）也算强信号：即便问题很短
+    if task_type is not TaskType.DEFAULT:
+        return True
+    text = message.strip().lower()
+    if any(keyword in text for keyword in _DEFAULT_REVIEW_TRIGGER_KEYWORDS):
         return True
     return len(message.strip()) >= policy.min_length
 
@@ -188,4 +212,4 @@ def _reason(
         if is_trivial(message):
             return f"{where}，寒暄/概念问题，跳过评审"
         return f"{where}，按规则需要评审"
-    return f"{where}，单点查询且问题较短，跳过评审"
+    return f"{where}，问题较短，跳过评审"

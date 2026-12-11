@@ -130,9 +130,27 @@ def test_explicit_modes_ignore_the_classifier(mode: str) -> None:
 
 def test_greeting_is_not_reviewed_even_when_long_enough() -> None:
     """寒暄没有可验收的事实，评审它只是白花一次模型调用。"""
-    decision = route("你好，我是采购部的老张，很高兴认识你", config())
+    decision = route("你好，我是老张，很高兴认识你", config())
 
     assert decision.should_review is False
+
+
+def test_business_keyword_triggers_review_even_when_short() -> None:
+    """「查一下 A 供应商信用」只有八个字，但它是业务请求，必须评审。
+
+    只看长度阈值时这类短问题会被跳过——而它们恰好是最容易给错答案的一类。
+    """
+    decision = route("查一下 A 供应商信用", config())
+
+    assert decision.should_review is True
+
+
+def test_action_keyword_in_default_task_still_triggers_review() -> None:
+    """「把文件导出一下」落在 default 类型里，但它是动作词，同样要评审。"""
+    decision = route("把文件导出一下", config())
+
+    assert decision.task_type is TaskType.DEFAULT
+    assert decision.should_review is True
 
 
 def test_source_marks_where_the_decision_came_from() -> None:
