@@ -21,6 +21,7 @@ from langchain_core.messages import BaseMessage, HumanMessage
 
 from ...shared.log import get_logger
 from ..memory import MAX_LENGTH, MemoryStore
+from ..request_scope import current_user
 
 __all__ = ["CUE_WORDS", "MemoryUpdateMiddleware", "extract_preference"]
 
@@ -82,6 +83,7 @@ class MemoryUpdateMiddleware(AgentMiddleware):
         return None
 
     def _consume(self, state: Any) -> None:
+        user_id = current_user()
         messages: Sequence[BaseMessage] = (state or {}).get("messages") or []
         for message in messages:
             if not isinstance(message, HumanMessage):
@@ -90,11 +92,11 @@ class MemoryUpdateMiddleware(AgentMiddleware):
             candidate = extract_preference(text)
             if candidate is None:
                 continue
-            existing = {record.text for record in self._store.all()}
+            existing = {record.text for record in self._store.all(user_id=user_id)}
             if candidate in existing:
                 continue
             try:
-                self._store.remember(candidate)
+                self._store.remember(candidate, user_id=user_id)
             except Exception as exc:
                 logger.warning("记忆写入失败，跳过：%s", exc)
 

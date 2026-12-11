@@ -17,6 +17,7 @@ from autoparts.agent.memory import (
     format_memories,
     memory_tools,
 )
+from autoparts.agent.request_scope import use_user
 from autoparts.shared.errors import ParamError
 
 
@@ -239,3 +240,31 @@ def test_read_memory_with_nothing_stored() -> None:
 def test_read_memory_rejects_a_silly_limit() -> None:
     with pytest.raises(ParamError):
         memory_tools(InMemoryMemoryStore())[1].invoke({"query": "x", "limit": 99})
+
+
+# ---------------------------------------------------------------- 按用户隔离
+
+
+def test_recall_never_crosses_users() -> None:
+    """A 的偏好不能出现在 B 的召回里——这是记忆层的底线，不是优化。"""
+    store = InMemoryMemoryStore()
+    store.remember("下单默认现结", user_id="alice")
+    store.remember("优先曼牌", user_id="bob")
+
+    assert [record.text for record in store.recall("默认", user_id="alice")] == ["下单默认现结"]
+    assert [record.text for record in store.recall("默认", user_id="bob")] == []
+    assert store.all(user_id="carol") == ()
+
+
+def test_tools_read_the_user_from_the_contextvar() -> None:
+    """身份来自请求作用域，不来自工具参数：模型无法冒用别人的记忆。"""
+    store = InMemoryMemoryStore()
+    remember, read = memory_tools(store)
+
+    with use_user("alice"):
+        remember.invoke({"text": "下单默认现结"})
+    with use_user("bob"):
+        assert "还没有" in read.invoke({"query": ""})
+
+    with use_user("alice"):
+        assert "现结" in read.invoke({"query": "默认"})

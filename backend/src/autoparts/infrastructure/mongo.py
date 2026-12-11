@@ -34,12 +34,23 @@ from ..sessions import Session, SessionSummary, new_session_id, now, title_from
 from ..shared.errors import BusinessError, InfrastructureError
 from ..shared.log import get_logger
 
-__all__ = ["MongoConversationStore", "MongoStores", "open_mongo"]
+__all__ = [
+    "ARTIFACTS",
+    "MEMORIES",
+    "MongoConversationStore",
+    "MongoStores",
+    "ensure_indexes",
+    "open_mongo",
+]
 
 logger = get_logger(__name__)
 
 #: 集合名：和旧项目保持一致，迁移/排障时少一次翻译
 SESSIONS = "conversations"
+#: 长期记忆集合（每条一个用户的一句偏好）
+MEMORIES = "memories"
+#: 产物集合（模型生成的可下载文件）
+ARTIFACTS = "artifacts"
 
 
 def _to_doc(session: Session) -> dict[str, Any]:
@@ -225,5 +236,18 @@ def open_mongo(uri: str, db_name: str, *, timeout_ms: int = 3000) -> MongoStores
 
 
 def ensure_indexes(stores: MongoStores) -> None:
-    """建索引（幂等）。会话量小时无所谓，但「查最近 50 条」是最常见的查询。"""
-    stores.client.get_database().checkpoints.create_index([("thread_id", ASCENDING)])
+    """建索引（幂等）。会话量小时无所谓，但「查最近 50 条」是最常见的查询。
+
+    记忆的两条索引也在这里建：唯一索引是「同一句话只存一份」的**唯一**保障，
+    靠应用层先查再写会在并发下漏掉；时间索引供淘汰与排序。
+    """
+    db = stores.client.get_database()
+    db.checkpoints.create_index([("thread_id", ASCENDING)])
+    db[MEMORIES].create_index([("user_id", ASCENDING), ("text", ASCENDING)], unique=True)
+    db[MEMORIES].create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+    # 产物只按「我的、按时间排」查：「列最近的」和「淘汰最旧的」都走这一条。
+    # 把 _id 带进索引是因为排序的第二键就是它：少了它，同一毫秒的两份产物
+    # 每次都重新排序，顺序还会在两次调用之间变。
+    db[ARTIFACTS].create_index(
+        [("owner", ASCENDING), ("created_at", ASCENDING), ("_id", ASCENDING)]
+    )
