@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Response
 
+from ...agent.request_scope import use_user
 from ..context import AppContextDep
 
 __all__ = ["router"]
@@ -21,16 +22,25 @@ router = APIRouter(prefix="/api", tags=["artifacts"])
 
 
 @router.get("/artifacts")
-def list_artifacts(context: AppContextDep) -> dict[str, object]:
-    """当前进程里所有可下载的产物（新的在前）。"""
-    items = [item.to_payload() for item in reversed(context.artifacts.list())]
+def list_artifacts(
+    context: AppContextDep,
+    user_id: str = Query(default="", description="会话归属；留空表示不区分用户"),
+) -> dict[str, object]:
+    """这个用户可下载的产物（新的在前）。"""
+    with use_user(user_id):
+        items = [item.to_payload() for item in reversed(context.artifacts.list())]
     return {"records": items, "total": len(items)}
 
 
 @router.get("/artifacts/{artifact_id}")
-def download(artifact_id: str, context: AppContextDep) -> Response:
-    """下载一个产物。不存在时由 ``BusinessError`` 变成 404 风格的错误响应。"""
-    artifact = context.artifacts.get(artifact_id)
+def download(
+    artifact_id: str,
+    context: AppContextDep,
+    user_id: str = Query(default="", description="产物归属；由 downloadUrl 自带"),
+) -> Response:
+    """下载一个产物。不存在、或不是这个人的，都返回同一个业务错误（409）。"""
+    with use_user(user_id):
+        artifact = context.artifacts.get(artifact_id)
     return Response(
         content=artifact.content,
         media_type=artifact.media_type,
