@@ -34,7 +34,7 @@ from ..memory import MemoryBackend, MemoryConfig, MemoryInjectionMiddleware, Mem
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .circuit_breaker import CircuitBreakerMiddleware
-from .config import HarnessConfig
+from .config import HarnessConfig, TaskType
 from .limits import CallLimitMiddleware, CallLimits
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
@@ -284,8 +284,25 @@ def _last_user_text(state: Any) -> str:
 
 
 def _decision_of(state: Any, config: HarnessConfig) -> RouteDecision:
-    """本轮的任务类型。取**最近**一条用户消息：取第一条的话，第二句以后的提问
-    永远按开场那句分类，注入的「本轮任务类型」和评审触发都会选错分支。"""
+    """本轮的任务类型。
+
+    优先读 ``route_decision``：它是流开始前那次路由（可含模型分类器、带上文）的结论。
+    中间件再拿单句重判一遍，注入给模型的「本轮任务类型」就会和真实决策分叉。
+    没这个字段时（CLI 直接调图、单测）才回退到本地规则。
+    """
+    planned = state.get("route_decision") if isinstance(state, dict) else None
+    if isinstance(planned, Mapping):
+        try:
+            task_type = TaskType(str(planned.get("task_type", "")))
+        except ValueError:  # 脏 state：回退到本地规则，不编一个类型出来
+            task_type = None
+        if task_type is not None:
+            return RouteDecision(
+                task_type=task_type,
+                should_review=bool(planned.get("review")),
+                reason=str(planned.get("reason") or ""),
+                source=str(planned.get("source") or "rule"),
+            )
     text = _last_user_text(state)
     return route(text, config) if text else route("", config)
 

@@ -17,6 +17,12 @@ export type ReviewVerdict =
   | "max_iterations_reached"
   | "grader_error";
 
+/** 评审标准的一条命中情况（后端逐条对齐 rubric 编号行，对不上的会被丢掉）。 */
+export interface ReviewCriterion {
+  text: string;
+  satisfied: boolean;
+}
+
 export type ChatEvent =
   | { type: "start"; sessionId: string }
   | { type: "token"; text: string }
@@ -24,7 +30,13 @@ export type ChatEvent =
   | { type: "tool_end"; name: string; ok: boolean; preview: string }
   | { type: "phase"; phase: Phase; label: string }
   | { type: "todo_update"; todos: unknown }
-  | { type: "review"; verdict: ReviewVerdict; reason: string; attempt: number }
+  | {
+      type: "review";
+      verdict: ReviewVerdict;
+      reason: string;
+      attempt: number;
+      criteria?: readonly ReviewCriterion[];
+    }
   | {
       type: "approval";
       approvalId: string;
@@ -56,6 +68,16 @@ function str(value: unknown, fallback = ""): string {
 
 function num(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function criteriaOf(value: unknown): ReviewCriterion[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null) return [];
+    const item = raw as Record<string, unknown>;
+    if (typeof item.text !== "string") return [];
+    return [{ text: item.text, satisfied: item.satisfied === true }];
+  });
 }
 
 /**
@@ -96,6 +118,7 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
         verdict,
         reason: str(data.reason),
         attempt: num(data.attempt, 1),
+        criteria: criteriaOf(data.criteria),
       };
     }
     case "approval":

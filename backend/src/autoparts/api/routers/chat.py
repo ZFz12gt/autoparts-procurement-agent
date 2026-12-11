@@ -188,7 +188,13 @@ async def turn_state(
         )
     _check_owner(session.user_id, user_id)
     pending = await _pending_of(context, session_id)
-    return {"sessionId": session_id, "interrupted": pending is not None, "pending": pending}
+    return {
+        "sessionId": session_id,
+        "interrupted": pending is not None,
+        "pending": pending,
+        # 刷新后评审结论也能读到：它和图里那份 review_result 是同一份
+        "review": await _review_of(context, session_id),
+    }
 
 
 @router.post("/chat/approval")
@@ -314,7 +320,9 @@ async def _turn_locked(
             )
         )
         return
-    decision = await route_async(message, context.harness, context.classifier)
+    decision = await route_async(
+        message, context.harness, context.classifier, context=_route_context(history)
+    )
     standard = (rubric or "").strip() or None
     messages: list[Any] = [*history, HumanMessage(message)]
     turn = TurnState()
@@ -325,6 +333,9 @@ async def _turn_locked(
         review=decision.should_review or standard is not None,
     )
     attempt = 0
+    #: 本轮最后一次评审结论。循环会在多个点 break，统一在循环外写回状态，
+    #: 少一处漏写就是一个「刷新后看不到评审结果」的 bug。
+    review: dict[str, Any] | None = None
 
     try:
         while True:
@@ -334,6 +345,15 @@ async def _turn_locked(
                 # 路由（可能问过模型分类器）的结论交给图：中间件不再自己重判一遍，
                 # 否则「阶段=已完成」和「正在评审」会同时成立。
                 "will_review": decision.should_review or standard is not None,
+                # 同一个结论也交给中间件填「本轮任务类型」，两边永远一致
+                "route_decision": {
+                    "task_type": decision.task_type.value,
+                    "reason": decision.reason,
+                    "source": decision.source,
+                    "review": decision.should_review or standard is not None,
+                },
+                # 新的一轮从「没有评审结论」开始：不清就会把上一轮的结论读成这一轮的
+                "review_result": None,
             }
             if attempt > 1:
                 # 打回重跑是**新的一次图执行**，状态从零开始。显式把阶段起点置为
@@ -373,6 +393,12 @@ async def _turn_locked(
                 # 到了上限：必须发一个结论出去，否则用户只看到答案、不知道为什么不重试了
                 reason = f"评审重试次数已用完（{context.harness.review.max_iterations} 次）"
                 trace.reviewed(Verdict.MAX_ITERATIONS_REACHED.value, attempt - 1, reason)
+                review = {
+                    "verdict": Verdict.MAX_ITERATIONS_REACHED.value,
+                    "reason": reason,
+                    "attempt": attempt - 1,
+                    "criteria": [],
+                }
                 yield review_event(
                     Verdict.MAX_ITERATIONS_REACHED.value, reason, attempt - 1, []
                 )
@@ -392,6 +418,13 @@ async def _turn_locked(
                 rubric=standard,
             )
             trace.reviewed(outcome.verdict.value, attempt, outcome.reason)
+            review = {
+                "verdict": outcome.verdict.value,
+                "reason": outcome.reason,
+                "attempt": attempt,
+                "criteria": list(outcome.criteria),
+                "by": outcome.by,
+            }
             yield review_event(
                 outcome.verdict.value, outcome.reason, attempt, list(outcome.criteria)
             )
@@ -427,6 +460,7 @@ async def _turn_locked(
         yield _crashed()
         return
 
+    await _save_review(context, session_id, review)
     await context.store.aappend(
         session_id,
         [HumanMessage(message), AIMessage(turn.answer)],
@@ -644,6 +678,43 @@ async def _stream(
     turn.answer = "".join(buffer).strip()
     turn.tool_calls = tool_calls
     turn.pending = await _pending_of(context, session_id)
+
+
+def _route_context(history: list[Any]) -> str:
+    """最近几条用户提问，交给路由判断「第二家呢」在问谁。
+
+    只取用户说过的话：模型自己的回答可能很长，而路由要的是「上文在讨论什么」。
+    """
+    said = [
+        str(message.content)
+        for message in history
+        if isinstance(message, HumanMessage) and isinstance(message.content, str)
+    ]
+    return "\n".join(text[:200] for text in said[-3:])
+
+
+async def _review_of(context: AppContext, session_id: str) -> dict[str, Any] | None:
+    """本轮/上一轮的评审结论。没评审过就是 null。"""
+    state = await context.agent.graph.aget_state({"configurable": {"thread_id": session_id}})
+    review = (state.values or {}).get("review_result")
+    return review if isinstance(review, dict) else None
+
+
+async def _save_review(context: AppContext, session_id: str, review: dict[str, Any] | None) -> None:
+    """把本轮评审结论补写回图状态。
+
+    评审发生在图外（就是这个文件里的循环），所以只能事后写。写进去的意义是：
+    刷新页面之后 ``GET /chat/{id}/state`` 还能读到与实时那一帧相同的结论。
+    写失败只记日志——评审是可观测数据，不能让一帧警告把已经成功的答案变成报错。
+    """
+    if review is None:
+        return  # 没评审的回合不用写：initial 已经把它清成 null
+    try:
+        await context.agent.graph.aupdate_state(
+            {"configurable": {"thread_id": session_id}}, {"review_result": review}
+        )
+    except Exception as exc:
+        logger.warning("评审结论未能写回状态：%s", exc)
 
 
 async def _pending_of(context: AppContext, session_id: str) -> dict[str, Any] | None:

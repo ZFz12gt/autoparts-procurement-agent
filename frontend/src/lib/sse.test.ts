@@ -187,6 +187,30 @@ describe("toChatEvent", () => {
       reason: "创建订单",
     });
   });
+
+  it("评审帧的逐条标准只收形状正确的条目", () => {
+    const event = toChatEvent({
+      event: "review",
+      data: {
+        verdict: "satisfied",
+        reason: "有据",
+        attempt: 2,
+        criteria: [
+          { index: 1, text: "标准一", satisfied: true },
+          { index: 2, satisfied: false },
+          "垃圾",
+        ],
+      },
+    });
+
+    expect(event).toEqual({
+      type: "review",
+      verdict: "satisfied",
+      reason: "有据",
+      attempt: 2,
+      criteria: [{ text: "标准一", satisfied: true }],
+    });
+  });
 });
 
 describe("streamChat / collect", () => {

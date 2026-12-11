@@ -146,6 +146,33 @@ describe("评审与打回", () => {
 
     expect(texts(state.items)).toEqual(["答案", "评审未通过：重试用完"]);
   });
+
+  it("带逐条标准时给出命中数与未满足项（用户才知道按什么打回）", () => {
+    const state = run([
+      {
+        type: "review",
+        verdict: "needs_revision",
+        reason: "缺金额",
+        attempt: 1,
+        criteria: [
+          { text: "1. 使用真实工具数据", satisfied: true },
+          { text: "2. 给出订单金额", satisfied: false },
+        ],
+      },
+    ]);
+
+    expect(texts(state.items)).toEqual([
+      "第 1 次评审打回：缺金额（命中 1/2；未满足：2. 给出订单金额）",
+    ]);
+  });
+
+  it("没有逐条标准时不编命中数", () => {
+    const state = run([
+      { type: "review", verdict: "satisfied", reason: "有数据支撑", attempt: 1, criteria: [] },
+    ]);
+
+    expect(texts(state.items)).toEqual(["评审通过：有数据支撑"]);
+  });
 });
 
 describe("收尾", () => {

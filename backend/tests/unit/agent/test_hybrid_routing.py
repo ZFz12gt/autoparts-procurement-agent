@@ -173,3 +173,78 @@ def test_uncertain_classifier_marks_fallback() -> None:
 
     assert decision.source == "fallback"
     assert decision.should_review is True
+
+
+# ---------------------------------------------------------------- 多轮指代（对齐参考实现）
+
+
+def test_follow_up_needs_the_previous_turn() -> None:
+    """「第二家呢」单看什么都判不出来，有上文就必须回头看一眼。"""
+    decision = route("第二家呢", config(), context="对比一下 A 和 B 两家供应商的报价")
+
+    assert decision.should_review is True
+    assert "指代" in decision.reason
+
+
+def test_the_same_follow_up_without_context_is_skipped() -> None:
+    """没有上文时它就是个短句：硬猜任务类型只会走错分支。"""
+    assert route("第二家呢", config()).should_review is False
+
+
+def test_short_follow_up_asks_the_classifier() -> None:
+    calls: list[str] = []
+
+    decision = asyncio.run(
+        route_async(
+            "第二家呢",
+            config(strategy="hybrid"),
+            answering("supplier", calls),
+            context="A 和 B 两家供应商的报价对比",
+        )
+    )
+
+    assert calls, "短追问本身说不清任务类型，这正是值得问模型的场景"
+    assert decision.task_type is TaskType.SUPPLIER
+    assert "A 和 B 两家供应商的报价对比" in calls[0]
+    assert decision.should_review is True
+
+
+# ---------------------------------------------------------------- 路由结论的一致性
+
+
+def test_context_note_uses_the_route_decision_from_state() -> None:
+    """注入给模型的「本轮任务类型」必须和流开始前那次路由一致。
+
+    中间件自己拿单句重判会对追问判成 default——模型自以为在闲聊，实际正在评审。
+    """
+    from langchain_core.messages import HumanMessage
+
+    from autoparts.agent.harness.middlewares import ContextInjectionMiddleware
+
+    note = ContextInjectionMiddleware(DEFAULT_CONFIG).note(
+        {
+            "messages": [HumanMessage("第二家呢")],
+            "route_decision": {
+                "task_type": "supplier",
+                "reason": "指代上文，需要评审",
+                "source": "rule",
+                "review": True,
+            },
+        }
+    )
+
+    assert "supplier" in note
+    assert "指代上文" in note
+
+
+def test_context_note_falls_back_to_rules_without_a_route_decision() -> None:
+    """CLI 直接调图、单测里没有 route_decision 时仍然要有话说。"""
+    from langchain_core.messages import HumanMessage
+
+    from autoparts.agent.harness.middlewares import ContextInjectionMiddleware
+
+    note = ContextInjectionMiddleware(DEFAULT_CONFIG).note(
+        {"messages": [HumanMessage("帮我下个采购单")]}
+    )
+
+    assert "order" in note

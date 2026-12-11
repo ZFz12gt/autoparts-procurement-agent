@@ -405,7 +405,12 @@ async def test_state_endpoint_of_a_clean_session(mcp_server: FastMCP) -> None:
 
         state = (await client.get(f"/api/chat/{session_id}/state")).json()
 
-    assert state == {"sessionId": session_id, "interrupted": False, "pending": None}
+    assert state == {
+        "sessionId": session_id,
+        "interrupted": False,
+        "pending": None,
+        "review": None,
+    }
 
 
 async def test_state_endpoint_of_an_unknown_session(mcp_server: FastMCP) -> None:

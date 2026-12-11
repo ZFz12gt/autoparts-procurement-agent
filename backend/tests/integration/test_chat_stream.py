@@ -529,3 +529,21 @@ async def test_a_crashed_turn_releases_the_turn_lock(mcp_server: FastMCP) -> Non
 
     assert names(first) == ["start", "error"]
     assert names(second)[-1] == "done"
+
+
+async def test_review_result_is_persisted_for_the_session_state(
+    mcp_server: FastMCP,
+) -> None:
+    """评审在图外跑，结论要补写回状态：刷新页面后 /state 还能读到同一份结论。"""
+    reviewer = ReviewGate(DEFAULT_CONFIG, grader=RecordingGrader())
+    model = ScriptedChatModel(responses=[AIMessage(content="当前 3 条库存")])
+
+    async with chat_client(mcp_server, model, reviewer=reviewer) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "库存还有多少"}) as response:
+            events = await read_events(response)
+        session_id = events[0][1]["sessionId"]
+        state = (await client.get(f"/api/chat/{session_id}/state")).json()
+
+    assert state["interrupted"] is False  # 事后写状态不能凭空弄出一个中断
+    assert state["review"]["verdict"] == "satisfied"
+    assert state["review"]["attempt"] == 1

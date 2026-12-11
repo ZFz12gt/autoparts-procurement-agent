@@ -12,7 +12,7 @@
  */
 
 import { parseTodos, type Todo } from "./todos";
-import type { ChatEvent, Phase } from "./types";
+import type { ChatEvent, Phase, ReviewCriterion } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
 
@@ -217,11 +217,11 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
     case "review":
       switch (event.verdict) {
         case "satisfied":
-          return { ...state, items: [...state.items, note(`评审通过：${event.reason}`)] };
+          return { ...state, items: [...state.items, note(reviewNote(`评审通过：${event.reason}`, event.criteria))] };
         case "failed":
         case "max_iterations_reached":
           // 终态：答案就是这样，但后端不会再重试了。不说「通过」，也不清掉这一版。
-          return { ...state, items: [...state.items, note(`评审未通过：${event.reason}`)] };
+          return { ...state, items: [...state.items, note(reviewNote(`评审未通过：${event.reason}`, event.criteria))] };
         case "grader_error":
           // 评审自己没结论（超时/报错）：后端放行，界面也放行，不拿这个打扰用户
           return { ...state, items: [...state.items, note("评审未给出结论，已放行")] };
@@ -231,7 +231,7 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
             ...state,
             items: [
               ...dropStreamingAssistant(state.items),
-              note(`第 ${event.attempt} 次评审打回：${event.reason}`),
+              note(reviewNote(`第 ${event.attempt} 次评审打回：${event.reason}`, event.criteria)),
             ],
           };
         default:
@@ -290,6 +290,14 @@ function assistant(text: string, streaming: boolean): AssistantItem {
 
 function note(text: string): TurnItem {
   return { kind: "note", id: nextId("note"), text };
+}
+
+/** 评审说明补上「按什么标准判的」。没拿到逐条结果就只给结论，不编命中数。 */
+function reviewNote(text: string, criteria: readonly ReviewCriterion[] = []): string {
+  if (criteria.length === 0) return text;
+  const missed = criteria.filter((item) => !item.satisfied).map((item) => item.text);
+  const hit = `${criteria.length - missed.length}/${criteria.length}`;
+  return `${text}（命中 ${hit}${missed.length ? `；未满足：${missed.join("、")}` : ""}）`;
 }
 
 function lastItem(items: TurnItem[]): number {
