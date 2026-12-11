@@ -15,6 +15,7 @@ import pytest
 from autoparts.agent.skills import (
     MAX_BODY,
     READ_TOOL,
+    SkillRun,
     index_prompt,
     load_skills,
     skill_tools,
@@ -210,7 +211,7 @@ def test_tool_description_scopes_its_use(tmp_path: Path) -> None:
 
 
 def write_bundle(root: Path, *, runtime: str = "") -> Path:
-    """造一个带资源的多文件技能（旧项目的布局）。"""
+    """造一个带资源的多文件技能（原项目的布局）。"""
     home = root / "bundle"
     home.mkdir()
     (home / "SKILL.md").write_text(
@@ -220,6 +221,7 @@ def write_bundle(root: Path, *, runtime: str = "") -> Path:
         encoding="utf-8",
     )
     (home / "template.csv").write_text("型号,数量\n", encoding="utf-8")
+    (home / "run.py").write_text("print('脚本跑起来了')\n", encoding="utf-8")
     return root
 
 
@@ -229,7 +231,7 @@ def test_directory_layout_is_loaded_with_resources(tmp_path: Path) -> None:
     (skill,) = load_skills(tmp_path)
 
     assert skill.name == "bundle"
-    assert skill.resources == ("template.csv",)
+    assert skill.resources == ("run.py", "template.csv")  # 脚本也算资源：模型能读源码
     assert skill.home is not None
 
 
@@ -240,7 +242,7 @@ def test_list_skills_summarises(tmp_path: Path) -> None:
     payload = json.loads(tools["list_skills"].invoke({}))
 
     assert payload["data"]["skills"][0]["name"] == "bundle"
-    assert payload["data"]["skills"][0]["resources"] == ["template.csv"]
+    assert payload["data"]["skills"][0]["resources"] == ["run.py", "template.csv"]
     assert payload["data"]["skills"][0]["runnable"] is False
 
 
@@ -273,10 +275,8 @@ def test_run_skill_is_not_registered_without_a_runner(tmp_path: Path) -> None:
 
 def test_run_skill_requires_a_runtime_declaration(tmp_path: Path) -> None:
     write_bundle(tmp_path)
-    calls: list[str] = []
 
-    async def runner(command: str) -> tuple[int, str]:
-        calls.append(command)
+    async def runner(_run: SkillRun) -> tuple[int, str]:
         return 0, "ok"
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
@@ -285,7 +285,7 @@ def test_run_skill_requires_a_runtime_declaration(tmp_path: Path) -> None:
         asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
 
 
-def test_run_skill_uses_declared_entry_and_validates_params(tmp_path: Path) -> None:
+def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> None:
     write_bundle(
         tmp_path,
         runtime=(
@@ -293,10 +293,10 @@ def test_run_skill_uses_declared_entry_and_validates_params(tmp_path: Path) -> N
             "  params:\n    url: {required: true}\n"
         ),
     )
-    calls: list[str] = []
+    seen: list[SkillRun] = []
 
-    async def runner(command: str) -> tuple[int, str]:
-        calls.append(command)
+    async def runner(run: SkillRun) -> tuple[int, str]:
+        seen.append(run)
         return 0, "抓完了"
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
@@ -306,7 +306,64 @@ def test_run_skill_uses_declared_entry_and_validates_params(tmp_path: Path) -> N
     )
 
     assert payload["data"]["output"] == "抓完了"
-    assert calls == ["python run.py --url https://x"]
+    # 脚本内容走 stdin（容器里没有那个文件），参数走 argv
+    assert seen[0].script.startswith("print('脚本跑起来了')")
+    assert seen[0].argv == ("--url", "https://x")
+    assert seen[0].network is False  # 没声明就是不给网络
+
+
+def test_run_skill_network_is_only_what_the_skill_declares(tmp_path: Path) -> None:
+    """联网是技能声明出来的能力，模型改不了。"""
+    write_bundle(tmp_path, runtime="runtime:\n  entry: run.py\n  network: true\n")
+    seen: list[SkillRun] = []
+
+    async def runner(run: SkillRun) -> tuple[int, str]:
+        seen.append(run)
+        return 0, "ok"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+    asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+
+    assert seen[0].network is True
+
+
+def test_run_skill_refuses_an_entry_outside_the_skill_directory(tmp_path: Path) -> None:
+    """entry 也是路径：写 ../ 就能让容器跑别的脚本。"""
+    write_bundle(tmp_path, runtime="runtime:\n  entry: ../run.py\n")
+
+    async def runner(_run: SkillRun) -> tuple[int, str]:
+        return 0, "不该跑到这里"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    with pytest.raises(ParamError):
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+
+
+def test_run_skill_reports_a_missing_script(tmp_path: Path) -> None:
+    write_bundle(tmp_path, runtime="runtime:\n  entry: nope.py\n")
+
+    async def runner(_run: SkillRun) -> tuple[int, str]:
+        return 0, "x"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    with pytest.raises(ParamError):
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+
+
+def test_run_skill_validates_params(tmp_path: Path) -> None:
+    write_bundle(
+        tmp_path,
+        runtime=(
+            "runtime:\n  entry: run.py\n  params:\n    url: {required: true}\n"
+        ),
+    )
+
+    async def runner(_run: SkillRun) -> tuple[int, str]:
+        return 0, "ok"
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
     with pytest.raises(ParamError):
         asyncio.run(tools["run_skill"].ainvoke({"name": "bundle", "params": {}}))

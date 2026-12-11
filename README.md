@@ -16,7 +16,7 @@
 | Rubric 评审 | 回答不达标会打回重做；执行后按工具记录升级（写操作/工具失败/跨数据源/委派）；超时或报错一律放行 |
 | 调用上限 | 单轮最多 30 次工具调用，超限给出可读的失败信封而不是无限循环 |
 | 长期记忆 | 跨会话记稳定偏好（「下单默认现结」），按提问召回注入 |
-| Skills | 操作手册索引进提示词，正文 `read_skill`、资源 `read_skill_resource` 按需加载；声明 `runtime` 的技能可在沙箱内 `run_skill`（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
+| Skills | 8 份操作手册：索引进提示词，正文 `read_skill`、资源 `read_skill_resource` 按需加载；`web-scraper` / `web-content-fetcher` 声明了 `runtime`，可在沙箱内 `run_skill` 执行（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
 | 子 Agent | 多步统计交给只读分析子 Agent，上下文只回一段结论 |
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only` 容器里算数，不降级到宿主执行 |

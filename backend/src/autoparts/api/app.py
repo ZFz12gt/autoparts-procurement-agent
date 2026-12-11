@@ -39,7 +39,7 @@ from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, Runner, _run_process, sandbox_tool
 from ..agent.sandbox_pool import SandboxPool
-from ..agent.skills import index_prompt, load_skills, skill_tools
+from ..agent.skills import SkillRun, index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
@@ -87,13 +87,29 @@ def _sandbox_executor(
 
 def _skill_runner(
     settings: Settings, executor: DockerSandbox | SandboxPool | None
-) -> Callable[[str], Awaitable[tuple[int, str]]] | None:
-    """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。"""
+) -> Callable[[SkillRun], Awaitable[tuple[int, str]]] | None:
+    """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。
+
+    技能脚本走**独立的一次性容器**，不共用 run_python 的预热池：脚本可能要联网、
+    参数和超时也不同，混用会让「哪个容器带着网络」变得说不清。
+    """
     if not settings.sandbox_enabled or executor is None:
         return None
 
-    async def _run(command: str) -> tuple[int, str]:
-        result = await executor.run(command)
+    plain = DockerSandbox(
+        image=settings.sandbox_image, timeout=settings.sandbox_timeout_seconds
+    )
+    online = DockerSandbox(
+        image=settings.sandbox_image,
+        timeout=settings.sandbox_timeout_seconds,
+        network=True,
+    )
+
+    async def _run(run: SkillRun) -> tuple[int, str]:
+        # 技能脚本是仓库里经过评审的代码，不受 run_python 那份「模型代码白名单」约束；
+        # 容器限制照旧（只读、无 root、cap-drop、超时）。
+        sandbox = online if run.network else plain
+        result = await sandbox.run(run.script, args=run.argv, network=run.network)
         return result.exit_code, f"{result.stdout}{result.stderr}".strip()
 
     return _run

@@ -23,13 +23,14 @@ created ──start──> ready ──acquire──> busy ──ok────�
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from ..shared.errors import BusinessError, InfrastructureError
 from ..shared.log import get_logger
-from .sandbox import LOCKDOWN_ARGS, SandboxResult, check_code
 from .sandbox import Runner as Runner
+from .sandbox import SandboxResult, check_code, lockdown_args
 
 __all__ = ["ContainerState", "PooledContainer", "SandboxPool"]
 
@@ -122,11 +123,18 @@ class SandboxPool:
 
     # ------------------------------------------------------------ 执行
 
-    async def run(self, code: str) -> SandboxResult:
+    async def run(
+        self, code: str, *, args: Sequence[str] = (), network: bool = False
+    ) -> SandboxResult:
+        if network:
+            raise InfrastructureError(
+                "预热池的容器没有网络权限",
+                hint="需要联网的技能用独立容器执行",
+            )
         checked = check_code(code)
         async with self._slots:
             container = await self._take()
-            return await self._exec(container, checked)
+            return await self._exec(container, checked, args)
 
     async def _take(self) -> PooledContainer:
         for container in self._containers:
@@ -146,7 +154,7 @@ class SandboxPool:
         self._containers.append(container)
         argv = [
             "docker", "run", "--detach", "--rm", "--name", container.name,
-            *LOCKDOWN_ARGS, self._image, "sleep", str(IDLE_SECONDS),
+            *lockdown_args(), self._image, "sleep", str(IDLE_SECONDS),
         ]
         try:
             code_, out, err = await self._runner(argv, "", self._timeout * 2)
@@ -170,8 +178,10 @@ class SandboxPool:
         container.state = ContainerState.BUSY if claim else ContainerState.READY
         return container
 
-    async def _exec(self, container: PooledContainer, code: str) -> SandboxResult:
-        argv = ["docker", "exec", "--interactive", container.name, "python", "-"]
+    async def _exec(
+        self, container: PooledContainer, code: str, args: Sequence[str]
+    ) -> SandboxResult:
+        argv = ["docker", "exec", "--interactive", container.name, "python", "-", *args]
         try:
             exit_code, out, err = await self._runner(argv, code, self._timeout)
         except TimeoutError as exc:

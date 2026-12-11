@@ -58,6 +58,8 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 "tests/integration/test_chat_stream.py" = ["SIM117"]
 "tests/**" = ["S101", "S104", "S105", "S106"]  # 测试里必然有假密钥与假监听地址
 "tasks.py" = ["S603", "S607"]  # 开发任务脚本需要调用本地工具
+# 技能脚本天生要抓网页：scheme 由脚本自己的 guard() 卡住（只放 http/https + 公网）
+"skills/**" = ["S310"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["autoparts"]

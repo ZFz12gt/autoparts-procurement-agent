@@ -98,9 +98,8 @@ def check_code(code: str) -> str:
 
 
 #: 容器的安全参数。预热池与一次性容器共用同一份——两处各写一份，早晚会漂移，
-#: 而漂移的那一份就是洞。
+#: 而漂移的那一份就是洞。网络单独拿出来：它是唯一可能被放开的闸。
 LOCKDOWN_ARGS: tuple[str, ...] = (
-    "--network", "none",  # 不给网络：算账不需要联网
     "--memory", "256m",
     "--pids-limit", "64",  # 防 fork 炸弹
     "--read-only",  # 根文件系统只读，写不出文件
@@ -110,10 +109,18 @@ LOCKDOWN_ARGS: tuple[str, ...] = (
     "--security-opt", "no-new-privileges",  # 不给 setuid 提权的机会
 )
 
+
+def lockdown_args(*, network: bool = False) -> list[str]:
+    """容器的完整参数。``network`` 只给声明过要联网的技能用，模型跑代码永远是 False。"""
+    return ["--network", "bridge" if network else "none", *LOCKDOWN_ARGS]
+
+
 class CodeRunner(Protocol):
     """能跑代码的东西。一次性容器和预热池都满足它，工具层不必知道是哪一个。"""
 
-    async def run(self, code: str) -> SandboxResult: ...
+    async def run(
+        self, code: str, *, args: Sequence[str] = (), network: bool = False
+    ) -> SandboxResult: ...
 
 
 #: 执行器签名：(命令, 标准输入, 超时秒) → (退出码, stdout, stderr)。
@@ -163,24 +170,36 @@ class DockerSandbox:
         timeout: float = 5.0,
         runner: Runner = _run_process,
         max_concurrent: int = MAX_CONCURRENT,
+        network: bool = False,
     ) -> None:
         self._image = image
         self._timeout = timeout
         self._runner = runner
         self._slots = asyncio.Semaphore(max_concurrent)
+        self._network = network
 
-    def argv(self) -> list[str]:
+    def argv(self, *args: str) -> list[str]:
         return [
-            "docker", "run", "--rm", "--interactive", *LOCKDOWN_ARGS, self._image, "python", "-",
+            "docker", "run", "--rm", "--interactive",
+            *lockdown_args(network=self._network),
+            self._image, "python", "-", *args,
         ]
 
-    async def run(self, code: str) -> SandboxResult:
+    async def run(
+        self, code: str, *, args: Sequence[str] = (), network: bool = False
+    ) -> SandboxResult:
+        if network and not self._network:
+            # 网络是构造期决定的：想联网就得建一个带网络的执行器，不能在这里临时放开
+            raise BusinessError(
+                "这个执行器没有网络权限",
+                hint="需要联网的技能由装配层单独建一个带网络的沙箱",
+            )
         async with self._slots:
-            return await self._run_one(code)
+            return await self._run_one(code, args)
 
-    async def _run_one(self, code: str) -> SandboxResult:
+    async def _run_one(self, code: str, args: Sequence[str] = ()) -> SandboxResult:
         try:
-            exit_code, out, err = await self._runner(self.argv(), code, self._timeout)
+            exit_code, out, err = await self._runner(self.argv(*args), code, self._timeout)
         except TimeoutError as exc:
             raise BusinessError(
                 f"沙箱执行超时（{self._timeout} 秒）",

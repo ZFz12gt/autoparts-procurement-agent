@@ -35,6 +35,7 @@ __all__ = [
     "READ_TOOL",
     "RUN_TOOL",
     "Skill",
+    "SkillRun",
     "index_prompt",
     "load_skills",
     "skill_tools",
@@ -51,6 +52,21 @@ RUN_TOOL = "run_skill"
 
 #: 资源文件上限：技能自带的样例数据不该把上下文吃光。
 MAX_RESOURCE = 8000
+
+
+@dataclass(frozen=True, slots=True)
+class SkillRun:
+    """一次技能执行。脚本**内容**而不是路径：执行器把它从 stdin 喂给容器里的 python。
+
+    为什么这样做：沙箱根文件系统只读、也不挂载宿主目录，容器里根本没有那个 .py 文件。
+    把源码灌进 stdin 就不用为了「跑一个脚本」引入挂载或目录同步——少一条路，
+    就少一个「同步没做对」的故障模式。
+    """
+
+    script: str
+    argv: tuple[str, ...] = ()
+    #: 只有 front-matter 声明 ``runtime.network: true`` 的技能才会拿到 True
+    network: bool = False
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -184,7 +200,7 @@ def index_prompt(skills: tuple[Skill, ...]) -> str:
 def skill_tools(
     skills: tuple[Skill, ...],
     *,
-    runner: Callable[[str], Awaitable[tuple[int, str]]] | None = None,
+    runner: Callable[[SkillRun], Awaitable[tuple[int, str]]] | None = None,
 ) -> list[BaseTool]:
     """造技能工具。技能表在装配时固定，运行期不再读盘。
 
@@ -261,7 +277,7 @@ def _need(catalogue: dict[str, Skill], name: str) -> Skill:
 
 
 def _run_tool(
-    catalogue: dict[str, Skill], runner: Callable[[str], Awaitable[tuple[int, str]]]
+    catalogue: dict[str, Skill], runner: Callable[[SkillRun], Awaitable[tuple[int, str]]]
 ) -> BaseTool:
     """run_skill：只跑技能自己声明的入口，参数只能填值不能改命令。
 
@@ -306,11 +322,29 @@ def _run_tool(
                 hint="这些参数是技能声明的必填项",
             )
 
-        interpreter = str(runtime.get("interpreter") or "python")
-        args = [interpreter, entry]
+        home = skill.home
+        if home is None:
+            raise ParamError(f"技能 {name} 没有目录", hint="单文件技能不能执行")
+        script_path = (home / entry).resolve()
+        if home.resolve() not in script_path.parents:
+            # runtime.entry 也是文件路径：写 ../ 就能读任意脚本，必须卡住
+            raise ParamError(
+                f"技能 {name} 的 entry 不在技能目录内",
+                hint="entry 只能写技能目录里的相对路径",
+            )
+        if not script_path.is_file():
+            raise ParamError(f"技能 {name} 缺少脚本 {entry}", hint="检查 runtime.entry")
+
+        argv: list[str] = []
         for key in sorted(provided):
-            args.extend([f"--{key}", str(provided[key])])
-        code, output = await runner(" ".join(args))
+            argv.extend([f"--{key}", str(provided[key])])
+        code, output = await runner(
+            SkillRun(
+                script=script_path.read_text(encoding="utf-8"),
+                argv=tuple(argv),
+                network=bool(runtime.get("network")),
+            )
+        )
         payload = {
             "name": name,
             "ok": code == 0,

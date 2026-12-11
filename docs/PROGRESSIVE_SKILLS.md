@@ -21,24 +21,34 @@ token，而 90% 的提问用不到。
 ```
 skills/
 ├── procurement-analysis.md      # 单文件：只有正文
-└── report-export/
-    ├── SKILL.md                 # 目录布局：可以带资源与 runtime
-    ├── template.csv
-    └── run.py
+├── price-comparison.md
+├── supplier-analysis.md
+├── supplier-price-urls.md
+├── report-generator.md
+├── inventory-optimizer.md
+├── inventory-replenish.md
+├── supplier-onboarding.md
+├── web-scraper/                 # 目录布局：带资源与 runtime
+│   ├── SKILL.md
+│   └── scraper.py
+└── web-content-fetcher/
+    ├── SKILL.md
+    └── fetcher.py
 ```
 
 目录布局的 front-matter 可以声明运行方式：
 
 ```yaml
 ---
-name: report-export
+name: web-scraper
 description: 把一批数据导出成规范报表
 runtime:
-  entry: run.py
+  entry: scraper.py
   interpreter: python
   timeout: 30
+  network: true          # 只有声明了才会拿到网络，默认 none
   params:
-    source: {required: true}
+    url: {required: true}
 ---
 ```
 
@@ -49,6 +59,9 @@ runtime:
 | 目录穿越 | 技能名必须匹配 `^[a-z0-9][a-z0-9_-]{0,63}$`；资源名必须命中白名单 |
 | 任意命令执行 | `run_skill` 只跑技能声明的 `entry`，模型只能填**参数值**，改不了解释器与入口 |
 | 无沙箱时执行 | 不开 `SANDBOX_ENABLED` 就**不注册** `run_skill`——宿主上跑脚本等于把 shell 交给模型 |
+| 脚本路径穿越 | `runtime.entry` 必须解析到技能目录内（`../x.py` 会被拒） |
+| 联网 | 默认 `--network none`；只有技能声明 `runtime.network: true` 才用 bridge，模型改不了 |
+| 容器里没有脚本文件 | 脚本**内容**从 stdin 喂给容器里的 `python -`，不挂载宿主目录（少一条同步故障） |
 | 坏文件拖垮启动 | 单份技能解析失败只跳过它并记 ERROR，进程照常起 |
 
 ## 自检
