@@ -95,7 +95,7 @@ def register_part_tools(server: FastMCP, deps: Dependencies) -> None:
         if await deps.suppliers.get(sid) is None:
             raise ParamError(
                 f"供应商 {sid} 不存在",
-                hint="先用 supplier_search 按名称搜索，或 supplier_page 浏览，拿到真实 ID",
+                hint="先用 supplier_query 按名称搜索，或 supplier_page 浏览，拿到真实 ID",
             )
         parts = await deps.parts.list_by_supplier(sid)
         return ToolResult.success(

@@ -24,16 +24,16 @@ READ_TOOLS = [
     "part_search",
     "part_page",
     "part_by_supplier",
+    "supplier_get",
     "supplier_query",
-    "supplier_search",
     "supplier_page",
-    "inventory_query",
+    "inventory_get",
     "inventory_page",
     "inventory_check",
     "inventory_warning",
-    "order_query",
+    "order_get",
     "order_page",
-    "order_details",
+    "order_search_details",
     "order_statistics",
     "server_info",
 ]
@@ -69,12 +69,12 @@ def test_write_tool_list_is_a_fixed_allowlist() -> None:
     assert {
         "part_create",
         "supplier_create",
-        "supplier_set_status",
+        "supplier_update_status",
         "inventory_inbound",
         "inventory_outbound",
         "order_create",
         "order_update",
-        "order_set_status",
+        "order_update_status",
     } == APPROVAL_TOOLS
 
 

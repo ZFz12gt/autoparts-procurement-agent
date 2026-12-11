@@ -118,7 +118,11 @@ class InMemoryMemoryStore:
 
 
 def memory_tools(store: MemoryStore) -> list[BaseTool]:
-    """给模型一个显式的「记住」入口。"""
+    """两个显式入口：记住一条、按需翻一下已有的。
+
+    读取本来每轮会自动召回一次；``read_memory`` 是给「用户问『你还记得我说过什么吗』」
+    这类提问用的——自动召回按本轮提问匹配，问「你还记得吗」时它匹配不到任何东西。
+    """
 
     @tool("remember")
     def remember(text: str) -> str:
@@ -133,7 +137,26 @@ def memory_tools(store: MemoryStore) -> list[BaseTool]:
             return f"没记住：{exc.to_dict().get('hint') or exc.message}"
         return f"已记住：{record.text}"
 
-    return [remember]
+    @tool("read_memory")
+    def read_memory(query: str = "", limit: int = RECALL_LIMIT) -> str:
+        """翻一下长期记忆里的内容（用户问「之前说过什么」「我的偏好吗」时用）。
+
+        不传 query 就按最近写入的顺序列；传了 query 就按关键词召回。
+        """
+        if limit < 1 or limit > 20:
+            raise ParamError(
+                f"limit 必须在 1..20 之间（收到 {limit}）",
+                hint="一般用 3~5 条就够，多了会挤占上下文",
+            )
+        if query.strip():
+            records = store.recall(query, limit=limit)
+        else:
+            records = tuple(reversed(store.all()))[:limit]
+        if not records:
+            return "（还没有记住任何偏好）"
+        return format_memories(records)
+
+    return [remember, read_memory]
 
 
 def format_memories(records: Sequence[MemoryRecord]) -> str:

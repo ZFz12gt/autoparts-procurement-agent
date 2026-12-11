@@ -42,7 +42,7 @@ def test_delegation_escalates() -> None:
 
 
 def test_multi_source_escalates() -> None:
-    result = escalate(["part_query", "inventory_check", "supplier_query"])
+    result = escalate(["part_query", "inventory_check", "supplier_get"])
 
     assert result.needed is True
     assert "数据源" in result.reason

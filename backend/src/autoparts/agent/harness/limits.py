@@ -35,12 +35,12 @@ _WRITE_HINTS = frozenset(
     {
         "part_create",
         "supplier_create",
-        "supplier_set_status",
+        "supplier_update_status",
         "inventory_inbound",
         "inventory_outbound",
         "order_create",
         "order_update",
-        "order_set_status",
+        "order_update_status",
     }
 )
 

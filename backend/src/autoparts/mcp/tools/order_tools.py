@@ -63,7 +63,7 @@ def _parse_date(field: str, value: str | None) -> date | None:
 def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
-    async def order_query(
+    async def order_get(
         id: Annotated[int, Field(description="订单 ID")],
     ) -> ToolResult:
         """按 ID 查订单详情：明细行、金额、当前状态、以及**接下来允许流转到哪些状态**。
@@ -91,7 +91,7 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
 
     @server.tool()
     @envelope
-    async def order_details(
+    async def order_search_details(
         part_id: Annotated[int | None, Field(description="只看某个零部件")] = None,
         status: Annotated[str | None, Field(description="只看某状态，如「已审核」")] = None,
         start: Annotated[str | None, Field(description="下单日 >= YYYY-MM-DD")] = None,
@@ -169,7 +169,7 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
         """修改订单明细（整单覆盖，不是增量）。
 
         只有「待审核」状态可以改：已审核之后改数量等于让审批结论失效，必须先红冲。
-        不传的行会被删除，所以要么传全量，要么先 order_query 拿原明细再改。
+        不传的行会被删除，所以要么传全量，要么先 order_get 拿原明细再改。
         写操作，会进入人工审批。
         """
         order_id = param_id("id", id)
@@ -180,14 +180,14 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
 
     @server.tool()
     @envelope
-    async def order_set_status(
+    async def order_update_status(
         id: Annotated[int, Field(description="订单 ID")],
         status: Annotated[str, Field(description="目标状态：已审核 / 已发货 / 已收货 / 已完成")],
     ) -> ToolResult:
         """流转订单状态（只能沿 待审核→已审核→已发货→已收货→已完成 前进）。
 
         不允许跳跃，也不允许回退：回退意味着撤销一笔已发生的业务，那是红冲单据，
-        不是改状态。当前状态允许的下一步见 order_query 的 allowedNextStatuses。
+        不是改状态。当前状态允许的下一步见 order_get 的 allowedNextStatuses。
         写操作，会进入人工审批。
         """
         order_id = param_id("id", id)

@@ -26,7 +26,7 @@ __all__ = ["register_supplier_tools"]
 def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
-    async def supplier_query(
+    async def supplier_get(
         id: Annotated[int, Field(description="供应商 ID")],
     ) -> ToolResult:
         """按 ID 查供应商详情：合作状态、信用等级、交期、件等级、是否必须先人工确认。
@@ -38,19 +38,19 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
         if supplier is None:
             raise ParamError(
                 f"供应商 {supplier_id} 不存在",
-                hint="用 supplier_search 按名称搜索，或 supplier_page 浏览，拿到真实 ID 再查",
+                hint="用 supplier_query 按名称搜索，或 supplier_page 浏览，拿到真实 ID 再查",
             )
         return ToolResult.success(supplier_view(supplier))
 
     @server.tool()
     @envelope
-    async def supplier_search(
+    async def supplier_query(
         name: Annotated[str, Field(description="供应商名称关键词，如「曼牌」")],
     ) -> ToolResult:
         """按名称关键词模糊搜索供应商。
 
         客户说「还是找上次那家」而只有名字时用。命中可能多家（同名不同区域），
-        拿到 ID 后用 supplier_query 逐个确认信用与交期。
+        拿到 ID 后用 supplier_get 逐个确认信用与交期。
         """
         keyword = param_text("name", name, max_length=100)
         suppliers = await deps.suppliers.search_by_name(keyword)
@@ -85,7 +85,7 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     ) -> ToolResult:
         """新建供应商档案（默认「合作中」状态）。
 
-        新建的供应商一律先处于合作中，状态变更用 supplier_set_status。
+        新建的供应商一律先处于合作中，状态变更用 supplier_update_status。
         信用等级与件等级直接影响后续能不能下单，请按实际资料填写，不要猜。
         写操作，会进入人工审批。
         """
@@ -104,7 +104,7 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
 
     @server.tool()
     @envelope
-    async def supplier_set_status(
+    async def supplier_update_status(
         id: Annotated[int, Field(description="供应商 ID")],
         status: Annotated[str, Field(description="目标状态：合作中 / 已停用")],
     ) -> ToolResult:

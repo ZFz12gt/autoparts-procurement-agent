@@ -27,7 +27,7 @@ CANNED = {
 ARGS = {
     "inventory_warning": {},
     "part_search": {"keyword": "刹车片"},
-    "supplier_search": {"keyword": "信用"},
+    "supplier_query": {"keyword": "信用"},
     "order_statistics": {},
     "order_create": {
         "order_number": "PO-EVAL-1",

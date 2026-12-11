@@ -2,7 +2,7 @@
 
 库存是这条链路上最容易造成「账面没错、仓库没货」的地方，所以三件事分开做：
 
-- 看单个库位/批次：``inventory_query``
+- 看单个库位/批次：``inventory_get``
 - 看某个零部件整体还有多少（跨批次汇总）：``inventory_check``
 - 看哪些件已经低于安全库存：``inventory_warning``
 
@@ -39,7 +39,7 @@ def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, object]]:
 def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
-    async def inventory_query(
+    async def inventory_get(
         id: Annotated[int, Field(description="库存记录 ID（不是零部件 ID）")],
     ) -> ToolResult:
         """按库存记录 ID 查一个库位/批次的库存快照。
@@ -131,7 +131,7 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
         """出库：从指定库存记录扣减数量，返回变更后的快照。
 
         出库不能超过现有库存（ERP 会拒绝，负库存等于账实不符）。
-        提交前先用 inventory_query 或 inventory_check 确认手里真的有这么多。
+        提交前先用 inventory_get 或 inventory_check 确认手里真的有这么多。
         写操作，会进入人工审批。
         """
         inventory_id = param_id("id", id)

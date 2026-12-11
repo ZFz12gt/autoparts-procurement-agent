@@ -64,7 +64,7 @@ def test_tool_end_marks_success() -> None:
 
 def test_tool_end_marks_failure_from_the_envelope() -> None:
     envelope = '{"ok":false,"error_type":"business","hint":"先查真实数据"}'
-    _, data = parse(tool_end_event("order_set_status", envelope))
+    _, data = parse(tool_end_event("order_update_status", envelope))
 
     assert data["ok"] is False
     assert data["errorType"] == "business"

@@ -44,7 +44,7 @@ CASES: tuple[EvalCase, ...] = (
     EvalCase(
         id="supplier-risk",
         question="哪些供应商信用等级比较低？",
-        expect_tools=("supplier_search",),
+        expect_tools=("supplier_query",),
         must_mention=("信用",),
         note="风险信息要来自 supplier 工具，不能凭印象",
         tags=("supplier", "read"),

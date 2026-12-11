@@ -45,12 +45,12 @@ APPROVAL_TOOLS: frozenset[str] = frozenset(
     {
         "part_create",
         "supplier_create",
-        "supplier_set_status",
+        "supplier_update_status",
         "inventory_inbound",
         "inventory_outbound",
         "order_create",
         "order_update",
-        "order_set_status",
+        "order_update_status",
     }
 )
 
@@ -58,12 +58,12 @@ APPROVAL_TOOLS: frozenset[str] = frozenset(
 _REASONS: dict[str, str] = {
     "part_create": "新建零部件档案",
     "supplier_create": "新建供应商档案",
-    "supplier_set_status": "变更供应商状态（会直接影响能否下单）",
+    "supplier_update_status": "变更供应商状态（会直接影响能否下单）",
     "inventory_inbound": "入库（会调增库存数量）",
     "inventory_outbound": "出库（会扣减库存数量）",
     "order_create": "创建采购订单（会产生应付金额）",
     "order_update": "修改采购订单（会改变应付金额）",
-    "order_set_status": "变更订单状态（提交/取消不可撤销）",
+    "order_update_status": "变更订单状态（提交/取消不可撤销）",
 }
 
 

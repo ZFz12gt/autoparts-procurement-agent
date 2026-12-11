@@ -34,14 +34,14 @@ ERROR_TYPES = {"param", "business", "system"}
 DOMAINS: dict[str, tuple[str, ...]] = {
     "part": ("part_query", "part_search", "part_page", "part_by_supplier", "part_create"),
     "supplier": (
+        "supplier_get",
         "supplier_query",
-        "supplier_search",
         "supplier_page",
         "supplier_create",
-        "supplier_set_status",
+        "supplier_update_status",
     ),
     "inventory": (
-        "inventory_query",
+        "inventory_get",
         "inventory_page",
         "inventory_check",
         "inventory_warning",
@@ -49,13 +49,13 @@ DOMAINS: dict[str, tuple[str, ...]] = {
         "inventory_outbound",
     ),
     "order": (
-        "order_query",
+        "order_get",
         "order_page",
-        "order_details",
+        "order_search_details",
         "order_statistics",
         "order_create",
         "order_update",
-        "order_set_status",
+        "order_update_status",
     ),
 }
 
@@ -95,19 +95,19 @@ BAD_CALLS: dict[str, dict[str, Any]] = {
     "part_by_supplier": {"supplier_id": 0},
     # 写工具的参数多，缺一个就会被协议层拦下（拿不到信封），所以这里给全量、只留一个错
     "part_create": PART_CREATE_BAD,
-    "supplier_query": {"id": 0},
-    "supplier_search": {"name": ""},
+    "supplier_get": {"id": 0},
+    "supplier_query": {"name": ""},
     "supplier_page": {"current": 0},
     "supplier_create": SUPPLIER_CREATE_BAD,
-    "supplier_set_status": {"id": 0, "status": "随便"},
-    "inventory_query": {"id": 0},
+    "supplier_update_status": {"id": 0, "status": "随便"},
+    "inventory_get": {"id": 0},
     "inventory_page": {"size": 0},
     "inventory_check": {"part_id": 0},
     "inventory_inbound": {"id": 0, "quantity": 1},
     "inventory_outbound": {"id": 0, "quantity": 1},
-    "order_query": {"id": 0},
+    "order_get": {"id": 0},
     "order_page": {"size": 999},
-    "order_details": {"start": "2026/01/01"},
+    "order_search_details": {"start": "2026/01/01"},
     "order_statistics": {"start": "不是日期"},
     "order_create": {
         "order_number": "PO20260601001",
@@ -115,7 +115,7 @@ BAD_CALLS: dict[str, dict[str, Any]] = {
         "create_by": "采购员甲",
     },
     "order_update": {"id": 0, "lines": []},
-    "order_set_status": {"id": 0, "status": "已审核"},
+    "order_update_status": {"id": 0, "status": "已审核"},
 }
 
 #: 只读、无必填参数的工具：允许用 {} 调用并拿到成功信封。

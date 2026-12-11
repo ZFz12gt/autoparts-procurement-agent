@@ -127,7 +127,7 @@ def test_format_memories_renders_bullets() -> None:
 
 def test_remember_tool_writes_into_the_store() -> None:
     store = InMemoryMemoryStore()
-    (remember,) = memory_tools(store)
+    remember, _read = memory_tools(store)
 
     assert "已记住" in remember.invoke({"text": "下单默认现结"})
     assert len(store.all()) == 1
@@ -135,13 +135,13 @@ def test_remember_tool_writes_into_the_store() -> None:
 
 def test_remember_tool_reports_rejection_instead_of_raising() -> None:
     """工具返回一句人话，模型才知道为什么没记住——抛异常会打断整个回合。"""
-    (remember,) = memory_tools(InMemoryMemoryStore())
+    remember, _read = memory_tools(InMemoryMemoryStore())
 
     assert "没记住" in remember.invoke({"text": "   "})
 
 
 def test_remember_tool_warns_against_storing_numbers() -> None:
-    (remember,) = memory_tools(InMemoryMemoryStore())
+    remember, _read = memory_tools(InMemoryMemoryStore())
 
     assert "不要记" in (remember.description or "")
 
@@ -203,3 +203,39 @@ def test_memory_middleware_is_built_only_when_a_store_is_given() -> None:
 
     assert "MemoryRecallMiddleware" not in without
     assert with_memory[1] == "MemoryRecallMiddleware"
+
+
+# ---------------------------------------------------------------- read_memory 工具
+
+
+def test_read_memory_lists_recent_first_when_no_query() -> None:
+    """「你还记得我说过什么吗」这类提问匹配不到关键词，只能按写入顺序回。"""
+    store = InMemoryMemoryStore()
+    memory_tools(store)[0].invoke({"text": "下单默认现结"})
+    memory_tools(store)[0].invoke({"text": "优先曼牌"})
+
+    text = memory_tools(store)[1].invoke({"query": ""})
+
+    assert "优先曼牌" in text
+    assert text.count("\n") == 1  # 新的在前
+
+
+def test_read_memory_matches_by_keyword() -> None:
+    store = InMemoryMemoryStore()
+    remember = memory_tools(store)[0]
+    remember.invoke({"text": "优先曼牌"})
+    remember.invoke({"text": "供应商 4 号不要再用了"})
+
+    text = memory_tools(store)[1].invoke({"query": "曼牌"})
+
+    assert "曼牌" in text
+    assert "供应商 4 号" not in text
+
+
+def test_read_memory_with_nothing_stored() -> None:
+    assert "还没有" in memory_tools(InMemoryMemoryStore())[1].invoke({"query": "曼牌"})
+
+
+def test_read_memory_rejects_a_silly_limit() -> None:
+    with pytest.raises(ParamError):
+        memory_tools(InMemoryMemoryStore())[1].invoke({"query": "x", "limit": 99})
