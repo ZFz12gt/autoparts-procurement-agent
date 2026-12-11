@@ -92,6 +92,11 @@ class SandboxPool:
         self._counter = 0
         self._closed = False
 
+    @property
+    def supports_files(self) -> bool:
+        """复用的容器不能取回产物：那会把它变成一次性容器，池子就没意义了。"""
+        return False
+
     # ------------------------------------------------------------ 观测
 
     def snapshot(self) -> list[PooledContainer]:
@@ -124,8 +129,19 @@ class SandboxPool:
     # ------------------------------------------------------------ 执行
 
     async def run(
-        self, code: str, *, args: Sequence[str] = (), network: bool = False
+        self,
+        code: str,
+        *,
+        args: Sequence[str] = (),
+        network: bool = False,
+        collect: bool | None = None,
     ) -> SandboxResult:
+        if collect:
+            # 池子里的容器是复用的：取文件会把它变成一次性容器，那就不是池子了
+            raise InfrastructureError(
+                "预热池不支持取回产物",
+                hint="要产出文件的场景请用一次性容器（collect 由装配层决定）",
+            )
         if network:
             raise InfrastructureError(
                 "预热池的容器没有网络权限",

@@ -8,6 +8,7 @@ Docker 缺失时会不会偷偷降级成直接执行。
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -205,8 +206,8 @@ async def test_tool_reports_failure_with_the_error_message() -> None:
 def test_tool_description_states_the_limits() -> None:
     description = sandbox_tool(DockerSandbox()).description or ""
 
-    assert "不能读写文件" in description
     assert "不能联网" in description
+    assert "tmp" in description  # 产物写到这里才会被收进产物库
 
 
 def test_default_runner_is_the_real_process_runner() -> None:
@@ -275,3 +276,88 @@ async def test_concurrency_is_capped() -> None:
     await asyncio.gather(*(sandbox.run("print(1)") for _ in range(6)))
 
     assert peak == 2
+
+
+# ---------------------------------------------------------------- 产物取回
+
+
+def test_collect_starts_a_named_container() -> None:
+    """要取文件就不能用 --rm：容器一退出，文件和它一起消失。"""
+    sandbox = DockerSandbox(collect=True)
+
+    argv = sandbox.argv(name="autoparts-run-abc")
+
+    assert "--name" in argv
+    assert "--rm" not in argv
+
+
+def test_without_collect_the_container_still_self_destructs() -> None:
+    assert "--rm" in DockerSandbox().argv()
+
+
+async def test_files_are_copied_out_then_the_container_is_removed(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        calls.append(list(argv))  # type: ignore[arg-type]
+        if list(argv)[1] == "cp":  # type: ignore[index]
+            target = Path(list(argv)[3])  # type: ignore[index]
+            (target / "result.csv").write_bytes("型号,数量\nBP-01,5\n".encode())
+            (target / "chart.png").write_bytes(b"\x89PNG")
+        return 0, "ok", ""
+
+    result = await DockerSandbox(collect=True, runner=runner).run("print(1)")
+
+    assert [item.name for item in result.files] == ["chart.png", "result.csv"]
+    assert result.files[1].content.decode() == "型号,数量\nBP-01,5\n"
+    verbs = [call[1] for call in calls if len(call) > 1]
+    assert verbs == ["run", "cp", "rm"]  # 拷完必须删容器
+
+
+async def test_collection_failure_keeps_the_stdout() -> None:
+    """取文件失败不该连「代码跑成功了」这条结论一起毁掉。"""
+
+    async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        if list(argv)[1] == "cp":  # type: ignore[index]
+            raise TimeoutError
+        return 0, "1024", ""
+
+    result = await DockerSandbox(collect=True, runner=runner).run("print(1024)")
+
+    assert result.stdout == "1024"
+    assert result.files == ()
+
+
+def test_file_reading_respects_the_caps(tmp_path: Path) -> None:
+    from autoparts.agent.sandbox import MAX_FILE_BYTES, MAX_FILES, _read_files
+
+    for index in range(MAX_FILES + 3):
+        (tmp_path / f"f{index}.csv").write_bytes(b"x" * 10)
+    (tmp_path / "big.csv").write_bytes(b"y" * (MAX_FILE_BYTES + 100))
+
+    files = _read_files(tmp_path, exit_code=0)
+
+    assert len(files) == MAX_FILES
+    assert all(len(item.content) <= MAX_FILE_BYTES for item in files)
+
+
+async def test_tool_saves_files_into_the_artifact_store() -> None:
+    from autoparts.agent.artifacts import InMemoryArtifactStore
+
+    async def runner(_argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        return 0, "done", ""
+
+    store = InMemoryArtifactStore()
+    sandbox = DockerSandbox(collect=True, runner=runner)
+    sandbox._collect_files = _fake_collect  # type: ignore[method-assign]
+
+    output = await sandbox_tool(sandbox, artifacts=store).ainvoke({"code": "print(1)"})
+
+    assert "产物已保存" in output
+    assert [item.filename for item in store.list()] == ["result.csv"]
+
+
+async def _fake_collect(_name: str, _exit_code: int) -> tuple:
+    from autoparts.agent.sandbox import SandboxFile
+
+    return (SandboxFile(name="result.csv", content=b"a,b\n"),)

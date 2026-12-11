@@ -21,20 +21,28 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
+import tempfile
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from langchain_core.tools import BaseTool, tool
 
 from ..shared.errors import BusinessError, InfrastructureError, ParamError
 from ..shared.log import get_logger
+from .artifacts import ArtifactStore
 
 __all__ = [
     "FORBIDDEN_PATTERNS",
     "LOCKDOWN_ARGS",
+    "MAX_FILES",
+    "MAX_FILE_BYTES",
     "CodeRunner",
     "DockerSandbox",
+    "SandboxFile",
     "SandboxResult",
     "check_code",
     "sandbox_tool",
@@ -60,11 +68,31 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 
+#: 产物文件的限制。容器内的 /tmp 只有 16m，但真正的限制来自「上下文预算」：
+#: 取回十个 1MB 的文件，用户拿到的是一堆他根本没要的东西。
+MAX_FILES = 5
+MAX_FILE_BYTES = 200_000
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxFile:
+    """从容器 /tmp 里取回的一个文件。"""
+
+    name: str
+    content: bytes
+
+    @property
+    def size(self) -> int:
+        return len(self.content)
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxResult:
     exit_code: int
     stdout: str
     stderr: str
+    #: 产物文件。默认不收集（多一次 docker cp、多一个临时目录），需要时才开
+    files: tuple[SandboxFile, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -118,8 +146,17 @@ def lockdown_args(*, network: bool = False) -> list[str]:
 class CodeRunner(Protocol):
     """能跑代码的东西。一次性容器和预热池都满足它，工具层不必知道是哪一个。"""
 
+    #: 这个执行器能不能把容器里的文件带回来。池子的容器复用，带不回来。
+    @property
+    def supports_files(self) -> bool: ...
+
     async def run(
-        self, code: str, *, args: Sequence[str] = (), network: bool = False
+        self,
+        code: str,
+        *,
+        args: Sequence[str] = (),
+        network: bool = False,
+        collect: bool | None = None,
     ) -> SandboxResult: ...
 
 
@@ -171,22 +208,35 @@ class DockerSandbox:
         runner: Runner = _run_process,
         max_concurrent: int = MAX_CONCURRENT,
         network: bool = False,
+        collect: bool = False,
     ) -> None:
         self._image = image
         self._timeout = timeout
         self._runner = runner
         self._slots = asyncio.Semaphore(max_concurrent)
         self._network = network
+        self._collect = collect
 
-    def argv(self, *args: str) -> list[str]:
+    @property
+    def supports_files(self) -> bool:
+        return self._collect
+
+    def argv(self, *args: str, name: str | None = None) -> list[str]:
+        # 要取回文件就不能用 --rm：容器退出后文件和它一起消失
+        keep = ["--name", name] if name else ["--rm"]
         return [
-            "docker", "run", "--rm", "--interactive",
+            "docker", "run", *keep, "--interactive",
             *lockdown_args(network=self._network),
             self._image, "python", "-", *args,
         ]
 
     async def run(
-        self, code: str, *, args: Sequence[str] = (), network: bool = False
+        self,
+        code: str,
+        *,
+        args: Sequence[str] = (),
+        network: bool = False,
+        collect: bool | None = None,
     ) -> SandboxResult:
         if network and not self._network:
             # 网络是构造期决定的：想联网就得建一个带网络的执行器，不能在这里临时放开
@@ -194,12 +244,19 @@ class DockerSandbox:
                 "这个执行器没有网络权限",
                 hint="需要联网的技能由装配层单独建一个带网络的沙箱",
             )
+        wants_files = self._collect if collect is None else collect
         async with self._slots:
-            return await self._run_one(code, args)
+            return await self._run_one(code, args, wants_files)
 
-    async def _run_one(self, code: str, args: Sequence[str] = ()) -> SandboxResult:
+    async def _run_one(
+        self, code: str, args: Sequence[str], collect: bool
+    ) -> SandboxResult:
+        name = f"autoparts-run-{uuid.uuid4().hex[:10]}" if collect else None
         try:
-            exit_code, out, err = await self._runner(self.argv(*args), code, self._timeout)
+            exit_code, out, err = await self._runner(
+                self.argv(*args, name=name), code, self._timeout
+            )
+            files = await self._collect_files(name, exit_code) if name else ()
         except TimeoutError as exc:
             raise BusinessError(
                 f"沙箱执行超时（{self._timeout} 秒）",
@@ -210,26 +267,103 @@ class DockerSandbox:
                 "沙箱不可用：本机没有 docker",
                 hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，并说明无法精确计算",
             ) from exc
-        return SandboxResult(exit_code=exit_code, stdout=out, stderr=err)
+        return SandboxResult(exit_code=exit_code, stdout=out, stderr=err, files=files)
+
+    async def _collect_files(
+        self, name: str, exit_code: int
+    ) -> tuple[SandboxFile, ...]:
+        """把容器 /tmp 里的产物取回宿主。
+
+        `docker cp` 一次拷整个目录，然后在宿主读文件——比逐文件 cp 少一半进程。
+        无论成败都必须删容器：失败路径漏删，容器就永远躺着占 256MB。
+        """
+        target = Path(tempfile.mkdtemp(prefix="autoparts-sandbox-"))
+        try:
+            await self._runner(
+                ["docker", "cp", f"{name}:/tmp/.", str(target)], "", self._timeout
+            )
+            return _read_files(target, exit_code)
+        except (FileNotFoundError, TimeoutError, OSError) as exc:
+            # 取回失败不该把「代码跑成功了」这条结论也一起毁掉
+            logger.warning("沙箱产物取回失败：%s", exc)
+            return ()
+        finally:
+            await self._runner(["docker", "rm", "--force", name], "", self._timeout)
+            shutil.rmtree(target, ignore_errors=True)
 
 
-def sandbox_tool(sandbox: CodeRunner) -> BaseTool:
-    """造一个 run_python 工具。只在显式开启沙箱时注册。"""
+def _read_files(directory: Path, exit_code: int) -> tuple[SandboxFile, ...]:
+    """把拷回来的文件读进内存。只收普通文件，按名字排序保证结果稳定。
+
+    代码失败（``exit_code != 0``）时仍然返回文件：脚本可能写了半份报告就挂了，
+    半份报告对排查比「什么都没有」有用得多。
+    """
+    found: list[SandboxFile] = []
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if len(found) >= MAX_FILES:
+            break
+        try:
+            content = path.read_bytes()[:MAX_FILE_BYTES]
+        except OSError as exc:
+            logger.warning("读不出产物 %s：%s", path.name, exc)
+            continue
+        found.append(SandboxFile(name=path.name, content=content))
+    return tuple(found)
+
+
+def sandbox_tool(sandbox: CodeRunner, *, artifacts: ArtifactStore | None = None) -> BaseTool:
+    """造一个 run_python 工具。只在显式开启沙箱时注册。
+
+    给了 ``artifacts`` 就把容器 /tmp 里的产物收进产物库：模型在沙箱里写出的 CSV/图，
+    用户得能下载，否则「我生成了一个文件」只是一句话。
+    """
 
     @tool("run_python")
     async def run_python(code: str) -> str:
         """在隔离沙箱里跑一段 Python 做精确计算（加权平均、取整、汇率换算等）。
 
         只有「心算不可靠」时才用：数据必须来自工具返回，代码里直接写成字面量。
-        不能读写文件、不能联网、不能 import 系统模块；结果用 print 输出。
+        不能联网、不能 import 系统模块；结果用 print 输出。
+        需要给用户一个文件时，写到 /tmp 下（如 /tmp/result.csv），会被自动收进产物库。
         """
         checked = check_code(code)
-        result = await sandbox.run(checked)
+        # 池子的容器是复用的，取不了文件：那种情况下 run_python 就只回文本
+        wants_files = artifacts is not None and sandbox.supports_files
+        result = await sandbox.run(checked, collect=wants_files)
         if not result.ok:
             raise BusinessError(
                 f"代码执行失败（退出码 {result.exit_code}）",
                 hint=f"看错误信息再改一次：{result.stderr.strip()[:300] or '（无输出）'}",
             )
-        return result.summary()
+        summary = result.summary()
+        if artifacts is None or not result.files:
+            return summary
+        saved = [
+            artifacts.put(item.name, media_type_of(item.name), item.content)
+            for item in result.files
+        ]
+        lines = "、".join(f"{item.filename}（{_kb(item.size)}）" for item in saved)
+        return f"{summary}\n\n产物已保存：{lines}。用户可以在产物卡片里下载。"
 
     return run_python
+
+
+def media_type_of(filename: str) -> str:
+    """按扩展名猜媒体类型。猜不到就给 octet-stream——宁可让浏览器下载，也别假装能显示。"""
+    suffix = Path(filename).suffix.lower()
+    return {
+        ".csv": "text/csv; charset=utf-8",
+        ".md": "text/markdown; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".png": "image/png",
+        ".svg": "image/svg+xml",
+        ".pdf": "application/pdf",
+    }.get(suffix, "application/octet-stream")
+
+
+def _kb(size: int) -> str:
+    return f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"

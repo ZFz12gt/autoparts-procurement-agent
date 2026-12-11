@@ -38,6 +38,7 @@ from ..agent.memory import InMemoryMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import DockerSandbox, Runner, _run_process, sandbox_tool
+from ..agent.sandbox_files import sandbox_file_tools
 from ..agent.sandbox_pool import SandboxPool
 from ..agent.skills import SkillRun, index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool, load_subagents
@@ -236,7 +237,9 @@ def create_app(
                 extras.extend(skill_tools(skills, runner=_skill_runner(resolved, sandbox)))
             if sandbox is not None:
                 # 默认关闭的能力：开启后模型才能跑代码做精确计算
-                extras.append(sandbox_tool(sandbox))
+                extras.append(sandbox_tool(sandbox, artifacts=artifacts))
+                # 产出物要能被再次引用：模型得知道「刚才那个文件」叫什么
+                extras.extend(sandbox_file_tools(artifacts))
                 if isinstance(sandbox, SandboxPool):
                     # 预热是后台动作：起不来只打日志，不能拖住启动
                     app.state.warmup = asyncio.create_task(sandbox.warm())
