@@ -18,8 +18,11 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 __all__ = [
     "AsyncConversationStore",
     "ConversationStore",
+    "DisplayMessage",
+    "DisplayToolCall",
     "Session",
     "SessionSummary",
+    "display_to_dict",
     "message_to_dict",
     "new_session_id",
     "now",
@@ -37,12 +40,41 @@ def new_session_id() -> str:
     return uuid.uuid4().hex
 
 
+@dataclass(frozen=True, slots=True)
+class DisplayToolCall:
+    """界面历史里的一张工具卡片。只存给人看的：名字、参数摘要、结果摘要、成败。"""
+
+    id: str
+    name: str
+    args: str = ""
+    preview: str = ""
+    status: str = "ok"
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayMessage:
+    """界面历史的一条。与 ``Session.messages`` 分开存，两边用途不同：
+
+    - ``messages`` 是**下一次对话的上下文**，只留提问与最终回答；
+    - ``display`` 是**给前端还原的对话**，含工具卡片。
+
+    为什么不能合成一份：工具调用与结果已经在图里发生过一次，再当上下文喂回去只会
+    白花预算，而且模型会看到一堆它自己刚调用过的记录。
+    """
+
+    role: str
+    content: str
+    tool_calls: tuple[DisplayToolCall, ...] = ()
+
+
 @dataclass(slots=True)
 class Session:
     """一个会话。``messages`` 就是喂给 Agent 的 history。"""
 
     id: str
     messages: list[BaseMessage] = field(default_factory=list)
+    #: 给前端的历史（含工具卡片）。旧会话没有这个字段，读出来就是空。
+    display: list[DisplayMessage] = field(default_factory=list)
     created_at: datetime = field(default_factory=now)
     updated_at: datetime = field(default_factory=now)
     title: str = ""
@@ -80,7 +112,12 @@ class ConversationStore(Protocol):
         self, *, limit: int = 50, user_id: str | None = None
     ) -> tuple[SessionSummary, ...]: ...
 
-    def append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
+    def append(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session: ...
 
     def delete(self, session_id: str) -> bool: ...
 
@@ -101,7 +138,12 @@ class AsyncConversationStore(Protocol):
         self, *, limit: int = 50, user_id: str | None = None
     ) -> tuple[SessionSummary, ...]: ...
 
-    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session: ...
+    async def aappend(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session: ...
 
     async def adelete(self, session_id: str) -> bool: ...
 
@@ -120,3 +162,21 @@ def message_to_dict(message: BaseMessage) -> dict[str, object]:
     content = message.content
     text = content if isinstance(content, str) else str(content)
     return {"role": role, "content": text}
+
+
+def display_to_dict(message: DisplayMessage) -> dict[str, object]:
+    """界面消息 → HTTP 结构。工具卡片整份下发（前端不做增量合并）。"""
+    return {
+        "role": message.role,
+        "content": message.content,
+        "tool_calls": [
+            {
+                "id": call.id,
+                "name": call.name,
+                "args": call.args,
+                "preview": call.preview,
+                "status": call.status,
+            }
+            for call in message.tool_calls
+        ],
+    }

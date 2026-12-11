@@ -1,4 +1,4 @@
-"""Harness 声明式配置：阶段标签、评审策略、任务类型关键词、评审标准。
+"""Harness 声明式配置：阶段标签、评审策略、任务类型关键词、评审标准、可观测开关。
 
 「改流程不改代码」是这里唯一的动机。但声明式配置有个通病：**写错了没人知道**——
 少一个空格、阶段顺序颠倒，程序要么用默认值悄悄跑起来，要么在运行时炸在无关的地方。
@@ -78,6 +78,9 @@ class HarnessConfig:
     review: ReviewPolicy
     task_types: Mapping[TaskType, tuple[str, ...]]
     rubrics: Mapping[str, str]
+    #: 阶段流转要不要落 trace。关掉只是不再存，不影响对话——排查线上问题时
+    #: 想临时止血，不用改代码重发版。
+    trace_phase_transitions: bool = True
     source: Literal["file", "default"] = "default"
     problems: tuple[str, ...] = ()
 
@@ -163,8 +166,15 @@ def _build(raw: Mapping[str, object]) -> HarnessConfig:
     review, review_problems = _parse_review(raw.get("review"))
     task_types, task_problems = _parse_task_types(raw.get("task_types"))
     rubrics, rubric_problems = _parse_rubrics(raw.get("rubrics"))
+    trace_phase_transitions, obs_problems = _parse_observability(raw.get("observability"))
 
-    problems = [*phase_problems, *review_problems, *task_problems, *rubric_problems]
+    problems = [
+        *phase_problems,
+        *review_problems,
+        *task_problems,
+        *rubric_problems,
+        *obs_problems,
+    ]
     if problems:
         return _degrade(*problems)
     return HarnessConfig(
@@ -172,6 +182,7 @@ def _build(raw: Mapping[str, object]) -> HarnessConfig:
         review=review,
         task_types=task_types,
         rubrics=rubrics,
+        trace_phase_transitions=trace_phase_transitions,
         source="file",
     )
 
@@ -301,6 +312,21 @@ def _parse_rubrics(value: object) -> tuple[Mapping[str, str], list[str]]:
         parsed[str(key)] = body
 
     return parsed, problems
+
+
+def _parse_observability(value: object) -> tuple[bool, list[str]]:
+    """可观测开关。缺省为开：默认行为不该因为少写一段配置而悄悄变。"""
+    problems: list[str] = []
+    if value is None:
+        return DEFAULT_CONFIG.trace_phase_transitions, problems
+    if not isinstance(value, dict):
+        return DEFAULT_CONFIG.trace_phase_transitions, ["observability 必须是 mapping"]
+
+    flag = value.get("trace_phase_transitions", True)
+    if not isinstance(flag, bool):
+        problems.append(f"observability.trace_phase_transitions 必须是布尔值，收到 {flag!r}")
+        return DEFAULT_CONFIG.trace_phase_transitions, problems
+    return flag, problems
 
 
 def _number(value: object, field: str, problems: list[str]) -> float | None:

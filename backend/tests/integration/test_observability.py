@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,9 +19,25 @@ from langchain_core.messages import AIMessage
 from autoparts.agent.tracing import MAX_TOOL_SPANS, TraceRecorder, route_stats
 from autoparts.api.app import create_app
 from autoparts.api.session import InMemoryConversationStore
+from autoparts.settings import Settings
 from fakes import ScriptedChatModel
 
 INVENTORY_ARGS: dict[str, Any] = {}
+
+#: 只开观测开关的最小合法配置：phases 必须四个且有序，其余段可省（省＝用默认）。
+HARNESS_YAML_TRACE_OFF = """\
+phases:
+  - name: planning
+    label: 规划中
+  - name: executing
+    label: 执行中
+  - name: reviewing
+    label: 审查中
+  - name: result
+    label: 已完成
+observability:
+  trace_phase_transitions: false
+"""
 
 
 @asynccontextmanager
@@ -178,6 +195,29 @@ async def test_traces_can_be_filtered_by_session(mcp_server: FastMCP) -> None:
     assert nothing["total"] == 0
 
 
+async def test_trace_can_be_switched_off_by_config(mcp_server: FastMCP, tmp_path: Path) -> None:
+    """开关是「要不要落库」，不是「存了但不显示」：关掉后请求路径上一次写入都不做，
+    回合本身照常跑完（阶段、答案、done 帧一个不少）。"""
+    harness = tmp_path / "harness.yaml"
+    harness.write_text(HARNESS_YAML_TRACE_OFF, encoding="utf-8")
+    app = create_app(
+        tool_source=mcp_server,
+        model=ScriptedChatModel(responses=[AIMessage(content="库存充足。")]),
+        store=InMemoryConversationStore(),
+        settings=Settings().model_copy(update={"harness_config": harness}),
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            async with client.stream("POST", "/api/chat", json={"message": "库存够吗"}) as r:
+                events = await read_events(r)
+            records = (await client.get("/api/traces")).json()
+
+    assert [name for name, _ in events if name == "phase"]  # 阶段照发
+    assert events[-1][0] == "done"
+    assert records["total"] == 0
+
+
 # ---------------------------------------------------------------- 编排顺序
 
 
@@ -230,3 +270,16 @@ def test_route_stats_of_an_empty_set() -> None:
         "reviewRate": 0.0,
         "ruleHitRate": 0.0,
     }
+
+
+async def test_route_stats_endpoint_aggregates_stored_traces(mcp_server: FastMCP) -> None:
+    """「规则省了几次模型调用」要能直接查，而不是翻日志自己数。"""
+    model = ScriptedChatModel(responses=[AIMessage(content="库存充足。")])
+    async with api(mcp_server, model) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "库存够吗"}) as r:
+            await read_events(r)
+        stats = (await client.get("/api/stats/routes")).json()
+
+    assert stats["total"] == 1
+    assert stats["bySource"] == {"rule": 1}
+    assert stats["ruleHitRate"] == 1.0

@@ -119,6 +119,12 @@ class Settings(BaseSettings):
     #: 压缩后保留多少条最近消息（AI/Tool 成对保留由中间件保证）。
     summary_keep_messages: int = Field(default=20, ge=2, le=200)
 
+    # ---------- Agent ----------
+    #: 一个回合里允许几次模型调用 / 几次工具调用。超了就把回合停掉：
+    #: 模型陷进工具循环时会一直调下去，每次看起来都「有进展」，止损只能靠这两道上限。
+    max_model_calls: int = Field(default=50, ge=1, le=500)
+    max_tool_calls: int = Field(default=30, ge=1, le=500)
+
     # ---------- LLM ----------
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
     # 需要模型的地方显式调 ``require_llm_key()``，缺了就在那个进程启动时报错。

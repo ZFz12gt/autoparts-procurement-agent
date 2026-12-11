@@ -9,7 +9,13 @@
 /** 后端四阶段（planning / executing / reviewing / result）。 */
 export type Phase = "planning" | "executing" | "reviewing" | "result";
 
-export type ReviewVerdict = "pass" | "revise" | "timeout";
+/** 后端五档评审结论（与 ``review_gate.Verdict`` 逐字对应，契约测试盯着）。 */
+export type ReviewVerdict =
+  | "satisfied"
+  | "needs_revision"
+  | "failed"
+  | "max_iterations_reached"
+  | "grader_error";
 
 export type ChatEvent =
   | { type: "start"; sessionId: string }
@@ -36,7 +42,13 @@ export interface RawFrame {
 }
 
 const PHASES: readonly Phase[] = ["planning", "executing", "reviewing", "result"];
-const VERDICTS: readonly ReviewVerdict[] = ["pass", "revise", "timeout"];
+const VERDICTS: readonly ReviewVerdict[] = [
+  "satisfied",
+  "needs_revision",
+  "failed",
+  "max_iterations_reached",
+  "grader_error",
+];
 
 function str(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;

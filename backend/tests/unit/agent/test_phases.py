@@ -12,7 +12,10 @@
 from __future__ import annotations
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage
 
+from autoparts.agent.harness.config import DEFAULT_CONFIG
+from autoparts.agent.harness.middlewares import HarnessPhaseMiddleware
 from autoparts.agent.harness.phases import (
     ALLOWED_TRANSITIONS,
     PHASE_LABELS,
@@ -28,19 +31,6 @@ def machine_at(*phases: Phase) -> PhaseMachine:
     for phase in phases:
         machine.advance(phase)
     return machine
-
-
-def path_to(phase: Phase | None) -> tuple[Phase, ...]:
-    """走到某阶段的一条合法路径（用来构造用例的初始状态）。"""
-    routes: dict[Phase | None, tuple[Phase, ...]] = {
-        None: (),
-        Phase.THINKING: (Phase.THINKING,),
-        Phase.PLANNING: (Phase.PLANNING,),
-        Phase.EXECUTING: (Phase.PLANNING, Phase.EXECUTING),
-        Phase.REVIEWING: (Phase.PLANNING, Phase.EXECUTING, Phase.REVIEWING),
-        Phase.RESULT: (Phase.PLANNING, Phase.EXECUTING, Phase.RESULT),
-    }
-    return routes[phase]
 
 
 def test_starts_empty() -> None:
@@ -77,6 +67,14 @@ def test_review_can_bounce_back_to_execution() -> None:
     assert machine.history[-2:] == [Phase.REVIEWING, Phase.EXECUTING]
 
 
+def test_planning_can_finish_without_executing() -> None:
+    """一轮就答完的简单请求不必假装自己「执行」过（与参考实现的迁移表对齐）。"""
+    machine = machine_at(Phase.PLANNING, Phase.RESULT)
+
+    assert machine.is_done is True
+    assert machine.history == [Phase.PLANNING, Phase.RESULT]
+
+
 def test_same_phase_is_a_noop() -> None:
     """中间件可能被重复触发：同一阶段再进一次不该报错，也不该污染 history。"""
     machine = machine_at(Phase.PLANNING, Phase.EXECUTING)
@@ -103,18 +101,18 @@ def test_new_turn_returns_to_planning() -> None:
 @pytest.mark.parametrize(
     ("start", "target"),
     [
+        (None, Phase.THINKING),  # thinking 只是 SSE 占位，不能写进 state
         (None, Phase.EXECUTING),  # 没规划就执行
         (None, Phase.RESULT),  # 没干任何事就出结果
         (Phase.THINKING, Phase.EXECUTING),  # 想过就直接执行
-        (Phase.PLANNING, Phase.RESULT),  # 规划完直接宣布完成
-        (Phase.PLANNING, Phase.REVIEWING),  # 还没执行就评审
+        (Phase.THINKING, Phase.RESULT),  # 想过就直接宣布完成
         (Phase.EXECUTING, Phase.PLANNING),  # 执行中回头重新规划
         (Phase.REVIEWING, Phase.PLANNING),  # 评审中回头重新规划
         (Phase.RESULT, Phase.EXECUTING),
     ],
 )
 def test_illegal_transitions_are_rejected(start: Phase | None, target: Phase) -> None:
-    machine = machine_at(*path_to(start))
+    machine = PhaseMachine(phase=start)  # 直接从目标阶段起步，只测这一条边
 
     with pytest.raises(BusinessError) as excinfo:
         machine.advance(target)
@@ -149,8 +147,11 @@ def test_transition_table_covers_every_phase() -> None:
     for phase in PHASE_ORDER:
         assert phase in ALLOWED_TRANSITIONS
 
-    assert ALLOWED_TRANSITIONS[None] == frozenset({Phase.THINKING, Phase.PLANNING})
+    assert ALLOWED_TRANSITIONS[None] == frozenset({Phase.PLANNING})
     assert ALLOWED_TRANSITIONS[Phase.THINKING] == frozenset({Phase.PLANNING})
+    assert ALLOWED_TRANSITIONS[Phase.PLANNING] == frozenset(
+        {Phase.EXECUTING, Phase.REVIEWING, Phase.RESULT}
+    )
     assert ALLOWED_TRANSITIONS[Phase.RESULT] == frozenset({Phase.PLANNING, Phase.RESULT})
 
 
@@ -175,3 +176,89 @@ def test_accepted_phase_name_as_string() -> None:
 
     with pytest.raises(ValueError):
         machine.advance(Phase("nope"))  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- 中间件写进 state 的东西
+
+
+def middleware() -> HarnessPhaseMiddleware:
+    return HarnessPhaseMiddleware(DEFAULT_CONFIG)
+
+
+def test_middleware_syncs_the_plan_from_todos() -> None:
+    """todos 是工具写的原始状态，plan 是给消费方的稳定形状：两者一起进 state。"""
+    state = {
+        "phase": "executing",
+        "todos": [{"content": "查库存", "status": "in_progress"}],
+        "messages": [],
+    }
+
+    update = middleware().after_agent(state, None)
+
+    assert update["phase"] == "result"
+    assert update["plan"]["steps"][0]["content"] == "查库存"
+    assert update["plan"]["current_step"] == "step-0"
+
+
+def test_middleware_does_not_rewrite_an_unchanged_plan() -> None:
+    """内容没变就不写：每次钩子都重写会把「同一份计划」变成每次都变了。"""
+    plan = {
+        "steps": [{"id": "step-0", "content": "查库存", "status": "completed"}],
+        "current_step": None,
+    }
+    state = {
+        "phase": "executing",
+        "todos": [{"content": "查库存", "status": "completed"}],
+        "plan": plan,
+        "messages": [],
+    }
+
+    assert middleware().after_agent(state, None) == {"phase": "result", "phase_label": "已完成"}
+
+
+def test_pending_tool_calls_keep_the_phase_but_still_sync_the_plan() -> None:
+    state = {
+        "phase": "executing",
+        "todos": [{"content": "查库存", "status": "in_progress"}],
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "inventory_warning", "args": {}, "id": "c1", "type": "tool_call"}
+                ],
+            )
+        ],
+    }
+
+    update = middleware().after_model(state, None)
+
+    assert "phase" not in update
+    assert update["plan"]["current_step"] == "step-0"
+
+
+# ---------------------------------------------------------------- 阶段跟着真实决定走
+
+
+def test_review_phase_follows_the_seeded_decision() -> None:
+    """路由问过模型分类器之后，中间件不能再按同步规则判一遍：两套规则不一致时，
+    阶段会说「已完成」，而评审其实还在后面跑。"""
+    state = {"phase": "executing", "will_review": True, "messages": [AIMessage("答完了")]}
+
+    assert middleware().after_model(state, None)["phase"] == "reviewing"
+
+
+def test_no_review_goes_straight_to_result() -> None:
+    state = {
+        "phase": "executing",
+        "will_review": False,
+        "messages": [AIMessage("你好，需要查什么？")],
+    }
+
+    assert middleware().after_model(state, None)["phase"] == "result"
+
+
+def test_without_a_seeded_decision_the_local_rules_still_apply() -> None:
+    """CLI 直接调图时没有路由，回退到本地规则（这里命中供应商关键词）。"""
+    state = {"phase": "executing", "messages": [HumanMessage("查一下 A 供应商信用")]}
+
+    assert middleware().after_model(state, None)["phase"] == "reviewing"

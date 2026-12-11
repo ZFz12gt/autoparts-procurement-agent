@@ -1,7 +1,7 @@
-"""trace 查询路由。
+"""trace 与统计的只读查询路由。
 
-只读、只按会话过滤。可观测性数据的价值在于「事后能查」，所以接口要简单到能直接在
-浏览器或 curl 里敲——复杂的查询语法会让人回退到翻日志。
+可观测性数据的价值在于「事后能查」，所以接口要简单到能直接在浏览器或 curl 里敲
+——复杂的查询语法会让人回退到翻日志。
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from ...agent.sandbox_stats import STATS
+from ...agent.tracing import route_stats
 from ..context import AppContextDep
 
 __all__ = ["router"]
@@ -31,6 +32,19 @@ async def list_traces(
     """
     items = await context.traces.alist(session_id=session_id, limit=limit)
     return {"records": items, "total": len(items)}
+
+
+@router.get("/stats/routes")
+async def route_source_stats(
+    context: AppContextDep,
+    limit: int = Query(default=200, ge=1, le=200, description="只看最近多少条 trace"),
+) -> dict[str, Any]:
+    """路由来源分布（最近 N 条 trace 的聚合）。
+
+    回答的是「规则省了多少次模型调用」：``ruleHitRate`` 低说明关键词表该补了。
+    只算已落库的 trace，不另开进程内计数器——两份数一旦不一致，没人知道信哪一份。
+    """
+    return route_stats(await context.traces.alist(limit=limit))
 
 
 @router.get("/stats/sandbox")

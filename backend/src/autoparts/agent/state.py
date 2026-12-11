@@ -8,13 +8,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from langchain.agents.middleware import AgentState
 
 __all__ = ["HarnessState"]
 
 
 class HarnessState(AgentState):
-    """在框架默认状态之上，加上 Harness 自己的三个字段。"""
+    """在框架默认状态之上，加上 Harness 自己的四个字段。"""
 
     #: 四阶段之一（planning / executing / reviewing / result）
     phase: str
@@ -22,3 +24,8 @@ class HarnessState(AgentState):
     phase_label: str
     #: 待办清单，由 write_todos 工具写入（见 harness/todos.py）
     todos: list[dict[str, str]]
+    #: 待办的结构化投影（steps[] + current_step），由阶段中间件在钩子里同步
+    plan: dict[str, Any]
+    #: 本轮到底要不要评审。路由在流开始前就判完了（可能问了模型分类器），
+    #: 中间件只读它、不再自己重新判一遍，否则两套规则会给出不一致的阶段。
+    will_review: bool

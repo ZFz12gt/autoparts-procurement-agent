@@ -23,6 +23,12 @@
 - `tools[].durationMs`：按 `run_id` 配对 start/end，同名工具在一轮里被调多次也不会错位
 - 被中间件兜底拦下的工具没有 end 事件，但同样会记一条 `ok: false` 的 span
 
+## 开关
+
+`harness.yaml` 的 `observability.trace_phase_transitions`（默认 `true`）决定要不要落 trace：
+关掉后请求路径上一次写入都不做，`/api/traces` 查不到记录，但阶段、答案、`done` 帧完全不变。
+排查线上问题时临时止血用，不用改代码重发版。写坏了（非布尔）会降级回默认值并打 ERROR 日志。
+
 ## 怎么查
 
 ```bash

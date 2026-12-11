@@ -31,6 +31,7 @@ from ..agent.charts import ChartRunner
 from ..agent.documents import document_tool, table_tool
 from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
+from ..agent.harness.limits import CallLimits
 from ..agent.harness.middlewares import build_middlewares, warm_memory_from_tool
 from ..agent.harness.review_gate import ReviewGate
 from ..agent.harness.router import Classifier
@@ -252,10 +253,12 @@ def create_app(
     model: BaseChatModel | None = None,
     workspace: Workspace | None = None,
     artifacts: ArtifactStore | None = None,
+    reviewer: ReviewGate | None = None,
 ) -> FastAPI:
     """装配应用。参数都可注入，默认按配置取（生产路径）。
 
     ``model`` 是给测试用的：真模型要联网要密钥，而这里要验的是「流怎么走」。
+    ``reviewer`` 同理：默认按配置造，测试可以换成带假 grader 的评审门。
     """
     resolved = settings or get_settings()
     source: MCPSource = tool_source if tool_source is not None else resolved.mcp_sse_url
@@ -413,6 +416,12 @@ def create_app(
                         for task_type, keywords in harness.task_types.items()
                     },
                     sandbox=sandbox,
+                    # 调用上限是部署参数（MAX_MODEL_CALLS / MAX_TOOL_CALLS）：
+                    # 不同模型的「想不清楚但一直想」阈值差得很远，不该写死在代码里。
+                    limits=CallLimits(
+                        model_calls=resolved.max_model_calls,
+                        tool_calls=resolved.max_tool_calls,
+                    ),
                 ),
                 checkpointer=mongo.checkpointer if mongo else InMemorySaver(),
             )
@@ -436,7 +445,7 @@ def create_app(
                 skills=skills,
                 # 追踪是可选能力：没配 key / 没装包就是空元组
                 callbacks=tuple(langfuse_callbacks(resolved)),
-                reviewer=_make_reviewer(harness, resolved),
+                reviewer=reviewer if reviewer is not None else _make_reviewer(harness, resolved),
                 classifier=_make_classifier(harness, resolved),
             )
             logger.info(

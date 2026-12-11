@@ -3,10 +3,11 @@
 # 改这里不需要改代码，但写错了会被降级 + 打 ERROR 日志（不会静默生效）。
 #
 # 消费者清单（写在这里是为了防止出现「没人读的配置项」＝纯负债）：
-#   phases      → harness/phases.py 的阶段标签（顺序必须与代码里的流转一致）
-#   review      → harness/review_gate.py（模式/策略/超时/迭代次数）
-#   task_types  → harness/router.py（任务类型识别关键词）
-#   rubrics     → harness/review_gate.py（按任务类型选评审标准）
+#   phases        → harness/phases.py 的阶段标签（顺序必须与代码里的流转一致）
+#   review        → harness/review_gate.py（模式/策略/超时/迭代次数）
+#   task_types    → harness/router.py（任务类型识别关键词）
+#   rubrics       → harness/review_gate.py（按任务类型选评审标准）
+#   observability → api/routers/chat.py:_save_trace（阶段流转要不要落 trace）
 # ============================================================
 
 # 阶段定义。必须恰好是这四个、且顺序一致，否则整份配置降级。
@@ -61,3 +62,9 @@ rubrics:
     1. 使用供应商工具获取真实数据
     2. 展示了信用评级、合作状态、交期等决策相关字段
     3. 涉及对比时给出明确维度，未只给结论
+
+# 可观测性。写坏了一样降级 + 打 ERROR 日志，不会静默生效。
+observability:
+  # 阶段流转要不要落 trace。关掉后 /traces 查不到记录，但对话行为完全不变——
+  # 排查线上问题时临时止血用，不用改代码重发版。
+  trace_phase_transitions: true

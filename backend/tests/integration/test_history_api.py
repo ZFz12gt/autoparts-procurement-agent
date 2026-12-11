@@ -180,3 +180,42 @@ async def test_chat_inherits_user_from_the_request(mcp_server: FastMCP) -> None:
         session = (await client.get(f"/api/sessions/{session_id}")).json()
     assert session["user_id"] == "u9"
     assert session["username"] == "王五"
+
+
+async def test_history_keeps_tool_cards_but_not_agent_state(mcp_server: FastMCP) -> None:
+    """历史要能还原「当时调了什么工具」，但那份卡片不许再喂回模型。
+
+    两份数据用途不同：``display`` 给前端画卡片，``messages`` 是下一轮的上下文。
+    合成一份会让模型重看一遍它自己刚调过的工具，白花预算。
+    """
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "inventory_warning", "args": {}, "id": "c1", "type": "tool_call"}
+                ],
+            ),
+            AIMessage(content="有 3 条低于安全库存。"),
+        ]
+    )
+    store = InMemoryConversationStore()
+    app = create_app(tool_source=mcp_server, store=store, model=model)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as r:
+                session_id = ""
+                async for line in r.aiter_lines():
+                    if line.startswith("data: ") and not session_id:
+                        session_id = json.loads(line.removeprefix("data: ")).get("sessionId", "")
+            detail = (await client.get(f"/api/sessions/{session_id}")).json()
+            session = await store.aget(session_id)
+
+    cards = [call for message in detail["messages"] for call in message["tool_calls"]]
+    assert [call["name"] for call in cards] == ["inventory_warning"]
+    assert cards[0]["status"] == "ok"
+    assert cards[0]["preview"]
+
+    assert session is not None
+    assert len(session.messages) == 2  # 只有一问一答，卡片不进上下文

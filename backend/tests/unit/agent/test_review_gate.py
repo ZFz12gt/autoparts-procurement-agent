@@ -20,7 +20,7 @@ from autoparts.shared.errors import BusinessError
 class FakeGrader:
     """记录调用次数与收到的消息，按需返回固定文本。"""
 
-    def __init__(self, content: str = '{"verdict": "pass", "reason": "ok"}') -> None:
+    def __init__(self, content: str = '{"verdict": "satisfied", "reason": "ok"}') -> None:
         self.content = content
         self.calls: list[Any] = []
 
@@ -74,7 +74,7 @@ async def test_rules_catch_obvious_problems(
 
     outcome = await gate.evaluate(question=question, answer=answer)
 
-    assert outcome.verdict is Verdict.REVISE
+    assert outcome.verdict is Verdict.NEEDS_REVISION
     assert expected in outcome.reason
     assert outcome.by == "rules"
 
@@ -84,7 +84,7 @@ async def test_rules_pass_a_reasonable_answer() -> None:
 
     outcome = await gate.evaluate(question="查一下低库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.PASS
+    assert outcome.verdict is Verdict.SATISFIED
     assert outcome.passed is True
 
 
@@ -102,12 +102,12 @@ async def test_rules_mode_never_calls_the_model() -> None:
 
 
 async def test_hybrid_defers_to_the_model_when_rules_are_silent() -> None:
-    grader = FakeGrader('{"verdict": "revise", "reason": "没有说明数据来源"}')
+    grader = FakeGrader('{"verdict": "needs_revision", "reason": "没有说明数据来源"}')
     gate = ReviewGate(config_with(strategy="hybrid"), grader=grader)
 
     outcome = await gate.evaluate(question="查一下低库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.REVISE
+    assert outcome.verdict is Verdict.NEEDS_REVISION
     assert outcome.reason == "没有说明数据来源"
     assert outcome.by == "model"
     assert len(grader.calls) == 1
@@ -120,7 +120,7 @@ async def test_hybrid_rules_win_without_asking_the_model() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer="")
 
-    assert outcome.verdict is Verdict.REVISE
+    assert outcome.verdict is Verdict.NEEDS_REVISION
     assert grader.calls == []
 
 
@@ -147,7 +147,7 @@ async def test_timeout_degrades_to_pass() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
     assert outcome.passed is True
     assert "超时" in outcome.reason
 
@@ -157,7 +157,7 @@ async def test_grader_crash_degrades_to_pass() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
     assert outcome.passed is True
     assert "502" in outcome.reason
 
@@ -167,7 +167,7 @@ async def test_our_own_error_in_grader_degrades_without_message_dump() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
     assert "额度用尽" in outcome.reason
 
 
@@ -178,7 +178,7 @@ async def test_unparseable_grader_output_degrades_to_pass(content: str) -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
     assert outcome.passed is True
 
 
@@ -188,7 +188,7 @@ async def test_grader_json_may_be_wrapped_in_prose() -> None:
 
     outcome = await gate.evaluate(question="下单", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.REVISE
+    assert outcome.verdict is Verdict.NEEDS_REVISION
     assert outcome.reason == "缺订单号"
 
 
@@ -198,7 +198,7 @@ async def test_mode_never_skips_everything() -> None:
 
     outcome = await gate.evaluate(question="下单", answer="")
 
-    assert outcome == ReviewOutcome(Verdict.PASS, "评审已关闭", by="policy")
+    assert outcome == ReviewOutcome(Verdict.SATISFIED, "评审已关闭", by="policy")
     assert grader.calls == []
 
 
@@ -208,7 +208,7 @@ async def test_hybrid_without_grader_falls_back_to_rules() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.PASS
+    assert outcome.verdict is Verdict.SATISFIED
     assert outcome.by == "rules"
 
 
@@ -228,7 +228,7 @@ async def test_grader_returning_block_content_is_stringified() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
 
 
 async def test_malformed_json_object_degrades() -> None:
@@ -237,5 +237,83 @@ async def test_malformed_json_object_degrades() -> None:
 
     outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
 
-    assert outcome.verdict is Verdict.TIMEOUT
+    assert outcome.verdict is Verdict.GRADER_ERROR
     assert "不是合法 JSON" in outcome.reason
+
+
+# ---------------------------------------------------------------- 调用方自带标准
+
+
+async def test_caller_rubric_replaces_the_composed_standard() -> None:
+    """给了标准就不现拼：拼进去的任务模板会让判定标准漂移。"""
+    grader = FakeGrader()
+    gate = ReviewGate(config_with(strategy="hybrid"), grader=grader)
+
+    await gate.evaluate(
+        question="给我分析一下采购趋势",
+        answer=GOOD_ANSWER,
+        task_type=TaskType.ANALYSIS,
+        rubric="1. 必须给出同比数字",
+    )
+
+    prompt = str(grader.calls[0][-1].content)
+    assert "1. 必须给出同比数字" in prompt
+    assert "对数据做了清洗与汇总" not in prompt
+
+
+async def test_caller_rubric_is_marked_explicit() -> None:
+    gate = ReviewGate(config_with(strategy="hybrid"), grader=FakeGrader())
+
+    outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER, rubric="1. 有出处")
+
+    assert outcome.by == "explicit"
+    assert outcome.verdict is Verdict.SATISFIED
+
+
+async def test_local_rules_run_before_the_caller_rubric() -> None:
+    """空答案这种确定性错误不值得花一次模型调用，带了标准也一样。"""
+    grader = FakeGrader()
+    gate = ReviewGate(config_with(strategy="hybrid"), grader=grader)
+
+    outcome = await gate.evaluate(question="查库存", answer="", rubric="1. 有出处")
+
+    assert outcome.verdict is Verdict.NEEDS_REVISION
+    assert grader.calls == []
+
+
+async def test_caller_rubric_without_grader_does_not_fake_a_pass() -> None:
+    """没有评审模型时，调用方标准无法执行：要往 reason 里说清楚，而不是假装通过。"""
+    gate = ReviewGate(config_with(strategy="hybrid"))
+
+    outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER, rubric="1. 有出处")
+
+    assert outcome.verdict is Verdict.SATISFIED
+    assert "未执行" in outcome.reason
+
+
+async def test_failed_is_terminal_not_a_retry() -> None:
+    """failed：回答根本不能用，但重试也不会变好——放行，把结论交给用户。"""
+    gate = ReviewGate(
+        config_with(strategy="hybrid"),
+        grader=FakeGrader('{"verdict": "failed", "reason": "答的不是这个问题"}'),
+    )
+
+    outcome = await gate.evaluate(question="查库存", answer=GOOD_ANSWER)
+
+    assert outcome.verdict is Verdict.FAILED
+    assert outcome.passed is True
+
+
+async def test_legacy_pass_revise_words_are_still_understood() -> None:
+    """模型偶尔按旧词表输出：认下来比判成 unknown 更好（后者会丢结论）。"""
+    passing = ReviewGate(config_with(strategy="hybrid"), grader=FakeGrader('{"verdict": "pass"}'))
+    assert (await passing.evaluate(question="查库存", answer=GOOD_ANSWER)).verdict is (
+        Verdict.SATISFIED
+    )
+
+    revising = ReviewGate(
+        config_with(strategy="hybrid"), grader=FakeGrader('{"verdict": "revise", "reason": "缺号"}')
+    )
+    assert (await revising.evaluate(question="查库存", answer=GOOD_ANSWER)).verdict is (
+        Verdict.NEEDS_REVISION
+    )

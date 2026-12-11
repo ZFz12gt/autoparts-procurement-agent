@@ -2,7 +2,8 @@
 
 三个中间件，各管一件事：
 
-- ``HarnessPhaseMiddleware``：把阶段写进 state（planning/executing/reviewing/result）。
+- ``HarnessPhaseMiddleware``：把阶段写进 state（planning/executing/reviewing/result），
+  并顺手把待办投影成结构化 ``plan``。
   阶段是**结构化状态**，不是模型嘴里的一句「我正在规划」——前端进度条、评审门的触发都
   读它。每次钩子都从 state 重建状态机，不在中间件实例上存字段：实例是跨请求共享的，
   存字段就是并发 bug。
@@ -38,6 +39,7 @@ from .limits import CallLimitMiddleware, CallLimits
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
 from .sandbox_health import HealthProbe, SandboxHealthMiddleware
+from .todos import build_plan
 from .tool_errors import ToolErrorMiddleware
 from .tool_patch import PatchToolCallsMiddleware
 
@@ -75,15 +77,26 @@ class HarnessPhaseMiddleware(AgentMiddleware):
         return self._advance(state, Phase.EXECUTING)
 
     def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        if _has_pending_tool_calls(state):
-            return None  # 还要继续调工具，仍处于执行阶段
-        target = Phase.REVIEWING if _needs_review(state, self._config) else Phase.RESULT
-        return self._advance(state, target)
+        updates: dict[str, Any] = {}
+        if not _has_pending_tool_calls(state):
+            target = Phase.REVIEWING if _needs_review(state, self._config) else Phase.RESULT
+            updates.update(self._advance(state, target) or {})
+        updates.update(self._sync_plan(state) or {})
+        return updates or None
 
     def after_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        return self._advance(state, Phase.RESULT)
+        updates = dict(self._advance(state, Phase.RESULT) or {})
+        updates.update(self._sync_plan(state) or {})
+        return updates or None
 
     # ---------- 内部 ----------
+    def _sync_plan(self, state: Any) -> dict[str, Any] | None:
+        """把 todos 投影成 plan。内容没变就不写（否则每个钩子都抬高一次 checkpoint）。"""
+        plan = build_plan(state.get("todos") if isinstance(state, dict) else None)
+        if plan is None or plan == state.get("plan"):
+            return None
+        return {"plan": plan}
+
     def _advance(self, state: Any, target: Phase) -> dict[str, Any] | None:
         machine = _machine_of(state)
         try:
@@ -278,6 +291,16 @@ def _decision_of(state: Any, config: HarnessConfig) -> RouteDecision:
 
 
 def _needs_review(state: Any, config: HarnessConfig) -> bool:
+    """本轮要不要评审。
+
+    优先读 ``will_review``：它是流开始前路由（可含模型分类器）的结论。中间件自己再按
+    同步规则判一遍的话，两套规则一不一致，阶段就会走到 ``result`` 而评审照旧发生
+    ——进度条显示「已完成」的同时还在等评审。
+    没这个字段时（CLI 直接调图、单测）才回退到本地规则。
+    """
+    planned = state.get("will_review") if isinstance(state, dict) else None
+    if isinstance(planned, bool):
+        return planned
     return _decision_of(state, config).should_review
 
 

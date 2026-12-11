@@ -3,7 +3,9 @@
 一个回合里发生的事：
 1. 取会话（没给 sessionId 就新建）；
 2. 把历史消息 + 这次提问交给 Agent，边跑边把 token / 工具调用 / 阶段推给前端；
-3. 需要评审时判一次，打回就带着评审意见再跑一遍（最多 max_iterations 次）；
+3. 需要评审时判一次，打回就带着评审意见再跑一遍（最多 max_iterations 次）。请求里带了
+   ``review_rubric`` 时改用它做验收标准，并且**必定评审**：调用方给了标准就是在要一个判定，
+   再让路由说「这问题不值得审」等于把标准默默丢了；
 4. 写工具要审批：流停在 ``approval`` 事件上等人点，点完用 approval 接口继续同一回合；
 5. 结束后把「用户提问 + 最终回答」写回会话。
 
@@ -34,11 +36,13 @@ from pydantic import BaseModel, Field
 
 from ...agent.harness.approval import is_write_tool
 from ...agent.harness.limits import escalate
+from ...agent.harness.review_gate import Verdict
 from ...agent.harness.router import route_async
 from ...agent.harness.tool_errors import track_failures
 from ...agent.request_scope import use_user
 from ...agent.subagents import DELEGATE_TOOL
 from ...agent.tracing import TraceRecorder
+from ...sessions import DisplayMessage, DisplayToolCall
 from ...shared.errors import AccessError, AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
 from ..context import AppContext, AppContextDep
@@ -73,12 +77,22 @@ STREAM_HEADERS = {
     "X-Accel-Buffering": "no",
 }
 
+#: 历史卡片里参数/结果的摘要上限。全文在 trace 与日志里，不进会话文档。
+_CARD_LIMIT = 300
+#: 一轮最多几张卡片。异常循环会把工具调几百次，历史不能跟着无限长。
+_MAX_CARDS = 40
+
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000, description="用户这次说的话")
     session_id: str | None = Field(default=None, description="续聊时带上；新会话留空")
     user_id: str = Field(default="", max_length=64, description="会话归属；留空表示不区分用户")
     username: str = Field(default="", max_length=64, description="展示用的用户名")
+    review_rubric: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="调用方自带的验收标准：给了就用它评审，且与本轮路由结论无关",
+    )
 
 
 class ApprovalVote(BaseModel):
@@ -132,7 +146,14 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
         )
     history = list(current.messages)
     return StreamingResponse(
-        _turn(context, current.id, payload.message.strip(), history, user_id=current.user_id),
+        _turn(
+            context,
+            current.id,
+            payload.message.strip(),
+            history,
+            user_id=current.user_id,
+            rubric=payload.review_rubric,
+        ),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )
@@ -237,12 +258,14 @@ async def resume(payload: ResumeVote, context: AppContextDep) -> StreamingRespon
 class TurnState:
     """一次流式执行的产出。用可变对象收集，免得生成器返回值到处传。"""
 
-    __slots__ = ("answer", "pending", "tool_calls")
+    __slots__ = ("answer", "cards", "pending", "tool_calls")
 
     def __init__(self) -> None:
         self.answer = ""
         self.tool_calls = 0
         self.pending: dict[str, Any] | None = None
+        #: 历史里的工具卡片（与 trace 分开：这里只留给人看的摘要）
+        self.cards: list[dict[str, str]] = []
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,10 +283,11 @@ async def _turn(
     history: list[Any],
     *,
     user_id: str | None = None,
+    rubric: str | None = None,
 ) -> AsyncIterator[str]:
     # 沙箱按用户分桶，工具只读 ContextVar——模型改不了自己的身份
     with use_user(user_id):
-        async for frame in _turn_locked(context, session_id, message, history):
+        async for frame in _turn_locked(context, session_id, message, history, rubric=rubric):
             yield frame
 
 
@@ -272,23 +296,31 @@ async def _turn_locked(
     session_id: str,
     message: str,
     history: list[Any],
+    *,
+    rubric: str | None = None,
 ) -> AsyncIterator[str]:
     yield start_event(session_id)
     decision = await route_async(message, context.harness, context.classifier)
+    standard = (rubric or "").strip() or None
     messages: list[Any] = [*history, HumanMessage(message)]
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=message)
     trace.routed(
         source=decision.source,
         task_type=decision.task_type.value,
-        review=decision.should_review,
+        review=decision.should_review or standard is not None,
     )
     attempt = 0
 
     try:
         while True:
             attempt += 1
-            initial: dict[str, Any] = {"messages": messages}
+            initial: dict[str, Any] = {
+                "messages": messages,
+                # 路由（可能问过模型分类器）的结论交给图：中间件不再自己重判一遍，
+                # 否则「阶段=已完成」和「正在评审」会同时成立。
+                "will_review": decision.should_review or standard is not None,
+            }
             if attempt > 1:
                 # 打回重跑是**新的一次图执行**，状态从零开始。显式把阶段起点置为
                 # 「规划中」，否则前两个阶段事件会重新发一遍，进度条看起来像倒退。
@@ -297,8 +329,16 @@ async def _turn_locked(
                 yield frame
 
             if turn.pending is not None:
-                # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了
-                await context.store.aappend(session_id, [HumanMessage(message)])
+                # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了。
+                # 已经跑过的工具也一并存下来——否则历史里只剩恢复后的那几个工具。
+                await context.store.aappend(
+                    session_id,
+                    [HumanMessage(message)],
+                    display=[
+                        DisplayMessage(role="user", content=message),
+                        DisplayMessage(role="assistant", content="", tool_calls=_cards_of(turn)),
+                    ],
+                )
                 await _save_trace(context, trace, status="approval")
                 yield _pending_frame(turn.pending)
                 return
@@ -313,11 +353,21 @@ async def _turn_locked(
                 [span.name for span in trace.tools],
                 errors=sum(1 for span in trace.tools if not span.ok),
             )
-            if reviewer is None or attempt > context.harness.review.max_iterations:
+            if reviewer is None:
                 break
-            if not decision.should_review and not escalation.needed:
+            if attempt > context.harness.review.max_iterations:
+                # 到了上限：必须发一个结论出去，否则用户只看到答案、不知道为什么不重试了
+                reason = f"评审重试次数已用完（{context.harness.review.max_iterations} 次）"
+                trace.reviewed(Verdict.MAX_ITERATIONS_REACHED.value, attempt - 1, reason)
+                yield review_event(
+                    Verdict.MAX_ITERATIONS_REACHED.value, reason, attempt - 1, []
+                )
                 break
-            if not decision.should_review:
+            if not decision.should_review and not escalation.needed and standard is None:
+                break
+            if not decision.should_review and standard is None:
+                # 升级评审不写 state 的阶段：图已经走到 result，补一帧会变成
+                # 「已完成 → 审查中」。只记 trace，用户仍会收到 review 事件。
                 trace.phase("reviewing")
 
             outcome = await reviewer.evaluate(
@@ -325,6 +375,7 @@ async def _turn_locked(
                 answer=turn.answer,
                 task_type=decision.task_type,
                 tool_names=[span.name for span in trace.tools],
+                rubric=standard,
             )
             trace.reviewed(outcome.verdict.value, attempt, outcome.reason)
             yield review_event(
@@ -359,7 +410,14 @@ async def _turn_locked(
         yield _crashed()
         return
 
-    await context.store.aappend(session_id, [HumanMessage(message), AIMessage(turn.answer)])
+    await context.store.aappend(
+        session_id,
+        [HumanMessage(message), AIMessage(turn.answer)],
+        display=[
+            DisplayMessage(role="user", content=message),
+            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn)),
+        ],
+    )
     await _save_trace(context, trace, status="done")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
@@ -420,7 +478,13 @@ async def _resume_locked(
         yield _crashed()
         return
 
-    await context.store.aappend(session_id, [AIMessage(turn.answer)])
+    await context.store.aappend(
+        session_id,
+        [AIMessage(turn.answer)],
+        display=[
+            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
+        ],
+    )
     await _save_trace(context, trace, status="done")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
@@ -472,7 +536,13 @@ async def _resume_data_locked(
         yield _crashed()
         return
 
-    await context.store.aappend(session_id, [AIMessage(turn.answer)])
+    await context.store.aappend(
+        session_id,
+        [AIMessage(turn.answer)],
+        display=[
+            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
+        ],
+    )
     await _save_trace(context, trace, status="done")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
@@ -510,6 +580,7 @@ async def _stream(
                 payload, config=config, version="v2"
             ):
                 _record(trace, event)
+                _collect(turn, event)
                 kind = event.get("event")
                 name = str(event.get("name", ""))
                 if kind == "on_tool_start" and name == DELEGATE_TOOL:
@@ -648,6 +719,58 @@ def _error_type_of(preview: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _cards_of(turn: TurnState) -> tuple[DisplayToolCall, ...]:
+    """把这一轮攒下的工具卡片抬成可存储的形状。"""
+    return tuple(
+        DisplayToolCall(
+            id=card["id"],
+            name=card["name"],
+            args=card["args"],
+            preview=card["preview"],
+            status=card["status"],
+        )
+        for card in turn.cards
+    )
+
+
+def _brief(value: Any) -> str:
+    """参数压成一行摘要：历史是给人看的，全文在 trace 与日志里。"""
+    if isinstance(value, str):
+        return value[:_CARD_LIMIT]
+    try:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        text = str(value)
+    return text[:_CARD_LIMIT]
+
+
+def _collect(turn: TurnState, event: Mapping[str, Any]) -> None:
+    """把工具事件收成历史卡片。按 run_id 配对：同名工具一轮里会被调多次。"""
+    kind = event.get("event")
+    run_id = str(event.get("run_id", ""))
+    if kind == "on_tool_start":
+        if len(turn.cards) < _MAX_CARDS:
+            turn.cards.append(
+                {
+                    "id": run_id,
+                    "name": str(event.get("name", "")),
+                    "args": _brief(event["data"].get("input")),
+                    "preview": "",
+                    "status": "running",
+                }
+            )
+        return
+    if kind != "on_tool_end":
+        return
+    output = _text_of(event["data"].get("output"))
+    ok, _ = _read_status(output)
+    for card in reversed(turn.cards):
+        if card["id"] == run_id:
+            card["preview"] = output[:_CARD_LIMIT]
+            card["status"] = "ok" if ok else "failed"
+            break
+
+
 def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
     """把工具事件记进 trace。用 run_id 而不是名字配对：同一轮里同名工具会被调多次。"""
     kind = event.get("event")
@@ -665,6 +788,9 @@ def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
 async def _save_trace(
     context: AppContext, trace: TraceRecorder, *, status: str, error: str | None = None
 ) -> None:
+    # 开关是「要不要落库」，不是「落了但不给看」：关掉后请求路径上连一次写入都不做。
+    if not context.harness.trace_phase_transitions:
+        return
     await context.traces.asave(trace.finish(status=status, error=error))
 
 

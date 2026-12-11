@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from autoparts.agent.harness.order_info import (
     _fill_defaults,
     _merge,
     _parse_supplement,
     _problems_of,
+    interrupt_allowed,
 )
 
 
@@ -76,3 +79,24 @@ def test_lines_are_replaced_not_appended() -> None:
     )
 
     assert merged["lines"] == [{"part_id": 2, "quantity": 3, "unit_price": 4}]
+
+
+# ---------------------------------------------------------------- 只读护栏
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["只查询一下这个月的采购额", "算一下合计就行，不用下单", "仅计算总价", "不要下单"],
+)
+def test_read_only_requests_never_interrupt(text: str) -> None:
+    """只读任务弹补字段卡会把会话挂住：宁可拒绝一次，让它改用查询工具。"""
+    allowed, why = interrupt_allowed(text)
+
+    assert allowed is False
+    assert why
+
+
+@pytest.mark.parametrize("text", [None, "", "给零件 1 下单 10 件", "帮我建个采购单"])
+def test_missing_or_order_like_request_is_allowed(text: str | None) -> None:
+    """没传原话时放行：不能凭「没传」就断定它是只读。"""
+    assert interrupt_allowed(text) == (True, "")

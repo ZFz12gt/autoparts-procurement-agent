@@ -21,6 +21,8 @@ from fastmcp import FastMCP
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatResult
 
+from autoparts.agent.harness.config import DEFAULT_CONFIG
+from autoparts.agent.harness.review_gate import ReviewGate
 from autoparts.api.app import create_app
 from autoparts.api.session import InMemoryConversationStore
 from autoparts.shared.errors import BusinessError
@@ -33,9 +35,13 @@ async def chat_client(
     model: Any,
     *,
     store: InMemoryConversationStore | None = None,
+    reviewer: ReviewGate | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
     app = create_app(
-        tool_source=mcp_server, model=model, store=store or InMemoryConversationStore()
+        tool_source=mcp_server,
+        model=model,
+        store=store or InMemoryConversationStore(),
+        reviewer=reviewer,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -398,3 +404,36 @@ async def test_order_info_frame_then_resume(mcp_server: FastMCP) -> None:
 
     assert names(after)[-1] == "done"
     assert "10 件" in after[-1][1]["answer"]
+
+
+class RecordingGrader:
+    """只回一句话的假 grader，记录收到的提示词。"""
+
+    def __init__(self, content: str = '{"verdict": "satisfied", "reason": "符合标准"}') -> None:
+        self.content = content
+        self.prompts: list[str] = []
+
+    async def ainvoke(self, input: Any, **kwargs: Any) -> Any:
+        self.prompts.append(str(input[-1].content))
+        return type("R", (), {"content": self.content})()
+
+
+async def test_caller_rubric_forces_a_review_even_for_a_greeting(
+    mcp_server: FastMCP,
+) -> None:
+    """请求里带了验收标准就是「要一个判定」：路由说不用审也不能跳过。"""
+    grader = RecordingGrader()
+    reviewer = ReviewGate(DEFAULT_CONFIG, grader=grader)
+    model = ScriptedChatModel(responses=[AIMessage(content="你好，需要查什么？")])
+
+    async with chat_client(mcp_server, model, reviewer=reviewer) as client:
+        async with client.stream(
+            "POST",
+            "/api/chat",
+            json={"message": "你好", "review_rubric": "1. 必须先打招呼"},
+        ) as response:
+            events = await read_events(response)
+
+    review = [data for name, data in events if name == "review"]
+    assert review and review[0]["verdict"] == "satisfied"
+    assert "1. 必须先打招呼" in grader.prompts[0]

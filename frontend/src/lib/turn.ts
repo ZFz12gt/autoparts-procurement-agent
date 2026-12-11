@@ -71,18 +71,37 @@ export function resetIds(): void {
 /**
  * 从历史记录重建界面状态。
  *
- * 历史里只有用户提问和最终回答（后端不存中间的工具消息），所以恢复出来的是一条
- * 干净的对话——这也正是下次续聊时喂给模型的东西，两边一致。
+ * 历史的两个来源用途不同：``messages`` 是下一次喂给模型的上下文（只有提问与最终回答），
+ * ``toolCalls`` 是给人看的工具卡片。所以这里只还原界面，不把卡片塞回对话上下文。
+ * 卡片排在答案前——那就是用户当时读到的顺序。
+ * 内容为空但有卡片的条目（审批中断时存下的）只画卡片，不画空气泡。
  */
 export function fromHistory(session: {
   id: string;
-  messages: readonly { role: "user" | "assistant"; content: string }[];
+  messages: readonly {
+    role: "user" | "assistant";
+    content: string;
+    toolCalls?: readonly { name: string; status: "running" | "ok" | "failed"; preview?: string }[];
+  }[];
 }): TurnState {
-  const items: TurnItem[] = session.messages.map((message) =>
-    message.role === "user"
-      ? { kind: "user", id: nextId("user"), text: message.content }
-      : { kind: "assistant", id: nextId("assistant"), text: message.content, streaming: false },
-  );
+  const items: TurnItem[] = [];
+  for (const message of session.messages) {
+    for (const call of message.toolCalls ?? []) {
+      items.push({
+        kind: "tool",
+        id: nextId("tool"),
+        name: call.name,
+        status: call.status === "failed" ? "failed" : "ok",
+        preview: call.preview ?? "",
+      });
+    }
+    if (!message.content) continue;
+    items.push(
+      message.role === "user"
+        ? { kind: "user", id: nextId("user"), text: message.content }
+        : { kind: "assistant", id: nextId("assistant"), text: message.content, streaming: false },
+    );
+  }
   return { ...EMPTY_TURN, items, sessionId: session.id, settled: true };
 }
 
@@ -190,21 +209,29 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
       return { ...state, todos: parseTodos(event.todos) };
 
     case "review":
-      if (event.verdict === "timeout") {
-        // 评审自己没结论（超时/报错）：后端放行，界面也放行，不拿这个打扰用户
-        return { ...state, items: [...state.items, note("评审未给出结论，已放行")] };
+      switch (event.verdict) {
+        case "satisfied":
+          return { ...state, items: [...state.items, note(`评审通过：${event.reason}`)] };
+        case "failed":
+        case "max_iterations_reached":
+          // 终态：答案就是这样，但后端不会再重试了。不说「通过」，也不清掉这一版。
+          return { ...state, items: [...state.items, note(`评审未通过：${event.reason}`)] };
+        case "grader_error":
+          // 评审自己没结论（超时/报错）：后端放行，界面也放行，不拿这个打扰用户
+          return { ...state, items: [...state.items, note("评审未给出结论，已放行")] };
+        case "needs_revision":
+          // 打回：丢掉这一版草稿，说明在前、新答案在后，读起来才顺
+          return {
+            ...state,
+            items: [
+              ...dropStreamingAssistant(state.items),
+              note(`第 ${event.attempt} 次评审打回：${event.reason}`),
+            ],
+          };
+        default:
+          // 后端加了新判定而前端还不认识：不猜，不动界面
+          return state;
       }
-      if (event.verdict === "pass") {
-        return { ...state, items: [...state.items, note(`评审通过：${event.reason}`)] };
-      }
-      // 打回：丢掉这一版草稿，说明在前、新答案在后，读起来才顺
-      return {
-        ...state,
-        items: [
-          ...dropStreamingAssistant(state.items),
-          note(`第 ${event.attempt} 次评审打回：${event.reason}`),
-        ],
-      };
 
     case "approval":
       return {

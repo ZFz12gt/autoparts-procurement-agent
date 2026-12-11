@@ -19,16 +19,28 @@ from pydantic import BaseModel, Field
 
 from ...shared.errors import ParamError
 from ..context import AppContextDep
-from ..session import Session, message_to_dict
+from ..session import Session, display_to_dict, message_to_dict
 
 __all__ = ["router"]
 
 router = APIRouter(prefix="/api/sessions", tags=["history"])
 
 
+class ToolCallOut(BaseModel):
+    """历史里的一张工具卡片：只给前端还原，不再喂回模型。"""
+
+    id: str
+    name: str
+    args: str = ""
+    preview: str = ""
+    status: str = "ok"
+
+
 class MessageOut(BaseModel):
     role: str = Field(description="user / assistant")
     content: str
+    #: 空列表 = 这一条本来就没有工具调用；旧会话一律为空。
+    tool_calls: list[ToolCallOut] = Field(default_factory=list)
 
 
 class SessionSummaryOut(BaseModel):
@@ -115,5 +127,11 @@ def _session_out(session: Session) -> SessionOut:
         turn_count=session.turn_count,
         created_at=session.created_at,
         updated_at=session.updated_at,
-        messages=[MessageOut(**message_to_dict(message)) for message in session.messages],  # type: ignore[arg-type]
+        messages=(
+            [MessageOut(**display_to_dict(item)) for item in session.display]  # type: ignore[arg-type]
+            if session.display
+            # 旧会话（或测试里直接塞 messages 的路径）没有 display：退回纯文本历史，
+            # 总比给前端一个空对话好。
+            else [MessageOut(**message_to_dict(message)) for message in session.messages]  # type: ignore[arg-type]
+        ),
     )

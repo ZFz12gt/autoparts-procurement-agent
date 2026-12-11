@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Annotated, Any
 
@@ -21,7 +22,14 @@ from pydantic import BaseModel, Field
 
 from ...shared.errors import ParamError
 
-__all__ = ["MAX_TODOS", "TodoItem", "TodoStatus", "normalize_todos", "todo_tool"]
+__all__ = [
+    "MAX_TODOS",
+    "TodoItem",
+    "TodoStatus",
+    "build_plan",
+    "normalize_todos",
+    "todo_tool",
+]
 
 #: 超过这个数就不是「计划」而是一份需求文档了，用户也读不完。
 MAX_TODOS = 12
@@ -83,6 +91,33 @@ def normalize_todos(items: list[TodoItem]) -> list[dict[str, str]]:
             hint="同一时刻只应有一条 in_progress，其余用 pending 或 completed",
         )
     return cleaned
+
+
+def build_plan(todos: Sequence[Mapping[str, str]] | None) -> dict[str, Any] | None:
+    """把待办投影成结构化计划（写进 state 的 ``plan`` 字段）。
+
+    为什么另存一份：``todos`` 是工具写的原始状态，形状会跟着工具 schema 变；
+    ``plan`` 是稳定的对外形状（``steps[]`` + ``current_step``）。消费方（审计、
+    评测、以后可能的前端甘特图）不必关心 write_todos 的参数长什么样。
+
+    没有 ``created_at``：时间戳每个钩子都不同，会把「同一次计划」判成每次都变了，
+    白白抬高 checkpoint 的体积。
+    """
+    if not todos:
+        return None
+    steps = [
+        {
+            "id": f"step-{index}",
+            "content": content,
+            "status": str(item.get("status", TodoStatus.PENDING)),
+        }
+        for index, item in enumerate(todos)
+        if isinstance(item, Mapping) and (content := str(item.get("content", "")).strip())
+    ]
+    if not steps:
+        return None
+    current = next((step["id"] for step in steps if step["status"] == TodoStatus.IN_PROGRESS), None)
+    return {"steps": steps, "current_step": current}
 
 
 def todo_tool() -> BaseTool:

@@ -30,7 +30,15 @@ from langgraph.checkpoint.mongodb import MongoDBSaver
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.errors import PyMongoError
 
-from ..sessions import Session, SessionSummary, new_session_id, now, title_from
+from ..sessions import (
+    DisplayMessage,
+    DisplayToolCall,
+    Session,
+    SessionSummary,
+    new_session_id,
+    now,
+    title_from,
+)
 from ..shared.errors import BusinessError, InfrastructureError
 from ..shared.log import get_logger
 
@@ -62,6 +70,7 @@ def _to_doc(session: Session) -> dict[str, Any]:
         "messages": [
             {"role": _role(message), "content": _text(message)} for message in session.messages
         ],
+        "display": [_display_doc(item) for item in session.display],
         "created_at": session.created_at,
         "updated_at": session.updated_at,
     }
@@ -74,6 +83,7 @@ def _from_doc(doc: dict[str, Any]) -> Session:
         user_id=str(doc.get("user_id", "")),
         username=str(doc.get("username", "")),
         messages=[_message(item) for item in doc.get("messages", [])],
+        display=[_display(item) for item in doc.get("display", [])],
         created_at=doc.get("created_at") or now(),
         updated_at=doc.get("updated_at") or now(),
     )
@@ -93,6 +103,44 @@ def _message(item: dict[str, Any]) -> BaseMessage:
     if item.get("role") == "assistant":
         return AIMessage(content=text)
     return HumanMessage(content=text)
+
+
+def _display_doc(message: DisplayMessage) -> dict[str, Any]:
+    """界面消息 → Mongo 文档。工具卡片展平存数组，不再分级。"""
+    return {
+        "role": message.role,
+        "content": message.content,
+        "tool_calls": [
+            {
+                "id": call.id,
+                "name": call.name,
+                "args": call.args,
+                "preview": call.preview,
+                "status": call.status,
+            }
+            for call in message.tool_calls
+        ],
+    }
+
+
+def _display(item: dict[str, Any]) -> DisplayMessage:
+    """旧会话没有 display 字段：读出来是空列表，不报错。"""
+    calls = tuple(
+        DisplayToolCall(
+            id=str(call.get("id", "")),
+            name=str(call.get("name", "")),
+            args=str(call.get("args", "")),
+            preview=str(call.get("preview", "")),
+            status=str(call.get("status", "ok")),
+        )
+        for call in item.get("tool_calls", [])
+        if isinstance(call, dict)
+    )
+    return DisplayMessage(
+        role=str(item.get("role", "assistant")),
+        content=str(item.get("content", "")),
+        tool_calls=calls,
+    )
 
 
 class MongoConversationStore:
@@ -115,8 +163,13 @@ class MongoConversationStore:
     ) -> tuple[SessionSummary, ...]:
         return await asyncio.to_thread(self._list, limit, user_id)
 
-    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
-        return await asyncio.to_thread(self._append, session_id, messages)
+    async def aappend(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session:
+        return await asyncio.to_thread(self._append, session_id, messages, display)
 
     async def adelete(self, session_id: str) -> bool:
         return await asyncio.to_thread(self._delete, session_id)
@@ -163,7 +216,12 @@ class MongoConversationStore:
             for session in items
         )
 
-    def _append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
+    def _append(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session:
         session = self._get(session_id)
         if session is None:
             raise BusinessError(
@@ -171,6 +229,7 @@ class MongoConversationStore:
                 hint="会话可能已被删除；开一个新会话继续",
             )
         session.messages.extend(messages)
+        session.display.extend(display)
         session.updated_at = self._clock()
         if not session.title:
             session.title = title_from(session.messages)
@@ -179,11 +238,12 @@ class MongoConversationStore:
             {
                 "$set": {
                     "user_id": session.user_id,
-        "username": session.username,
-        "messages": [
+                    "username": session.username,
+                    "messages": [
                         {"role": _role(message), "content": _text(message)}
                         for message in session.messages
                     ],
+                    "display": [_display_doc(item) for item in session.display],
                     "title": session.title,
                     "updated_at": session.updated_at,
                 }

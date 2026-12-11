@@ -21,8 +21,10 @@ from langchain_core.messages import BaseMessage
 from ..sessions import (
     AsyncConversationStore,
     ConversationStore,
+    DisplayMessage,
     Session,
     SessionSummary,
+    display_to_dict,
     message_to_dict,
     new_session_id,
     now,
@@ -36,6 +38,7 @@ __all__ = [
     "InMemoryConversationStore",
     "Session",
     "SessionSummary",
+    "display_to_dict",
     "message_to_dict",
 ]
 
@@ -91,7 +94,12 @@ class InMemoryConversationStore:
                 for session in items[:limit]
             )
 
-    def append(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
+    def append(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session:
         with self._lock:
             session = self._sessions.get(session_id)
             if session is None:
@@ -100,6 +108,7 @@ class InMemoryConversationStore:
                     hint="会话可能已过期（内存实现有上限）；开新会话继续",
                 )
             session.messages.extend(messages)
+            session.display.extend(display)
             session.updated_at = self._clock()
             if not session.title:
                 session.title = title_from(session.messages)
@@ -122,8 +131,13 @@ class InMemoryConversationStore:
     ) -> tuple[SessionSummary, ...]:
         return self.list(limit=limit, user_id=user_id)
 
-    async def aappend(self, session_id: str, messages: Sequence[BaseMessage]) -> Session:
-        return self.append(session_id, messages)
+    async def aappend(
+        self,
+        session_id: str,
+        messages: Sequence[BaseMessage],
+        display: Sequence[DisplayMessage] = (),
+    ) -> Session:
+        return self.append(session_id, messages, display)
 
     async def adelete(self, session_id: str) -> bool:
         return self.delete(session_id)

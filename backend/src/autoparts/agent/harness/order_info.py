@@ -34,7 +34,7 @@ from ...shared.envelope import ToolResult, serialize
 from ...shared.errors import ParamError
 from ..request_scope import current_user
 
-__all__ = ["MAX_ROUNDS", "OrderInfoInput", "OrderLineInput", "order_info_tool"]
+__all__ = ["MAX_ROUNDS", "OrderInfoInput", "OrderLineInput", "interrupt_allowed", "order_info_tool"]
 
 #: 最多问几轮。超过就放弃——一直追问的体验比让用户重说一遍更差。
 MAX_ROUNDS = 5
@@ -69,6 +69,11 @@ class OrderInfoInput(BaseModel):
     intent: Literal["create", "update"] = Field(
         default="create", description="create 建单 / update 改单；查询类不要调用本工具"
     )
+    user_request: str | None = Field(
+        default=None,
+        description="用户这次的原话或意图（照抄，不要改写）：用来确认真的是建单/改单。"
+        "只说「查一下/算一下/看看」这类只读请求会被拒绝，不会弹补字段卡",
+    )
     order_number: str | None = Field(default=None, description="订单号，如 PO20260101001")
     create_by: str | None = Field(default=None, description="创建人姓名")
     expected_arrival_date: str | None = Field(
@@ -79,12 +84,50 @@ class OrderInfoInput(BaseModel):
     )
 
 
+#: 只读语义。模型经常把「查库存 / 算合计 / 查零件存不存在」包装成「订单缺字段」，
+#: 一旦中断，一个只读任务就把会话挂在补单卡上，用户只能取消。命中这些就当只读。
+_READ_ONLY_HINTS: tuple[str, ...] = (
+    "不下单",
+    "不用下单",
+    "不创建订单",
+    "无需下单",
+    "不需要下单",
+    "不生成订单",
+    "不建单",
+    "不要下单",
+    "不修改订单",
+    "仅查询",
+    "只查询",
+    "仅计算",
+    "只计算",
+    "仅看看",
+    "只看看",
+)
+
+
+def interrupt_allowed(user_request: object) -> tuple[bool, str]:
+    """这次调用该不该真的中断去问订单字段。返回 ``(是否允许, 拒绝原因)``。
+
+    只用确定性规则，不做意图分类：中断的代价是会话被挂住，宁可拒绝一次让模型改用
+    查询工具，也不要为一个只读问题弹一张补单卡。
+    没给 ``user_request`` 时放行（不能凭「没传」就断定它是只读）。
+    """
+    text = str(user_request or "").strip()
+    if not text:
+        return True, ""
+    for hint in _READ_ONLY_HINTS:
+        if hint in text:
+            return False, f"调用方声明了只读语义（{hint}）"
+    return True, ""
+
+
 def order_info_tool() -> BaseTool:
     """造一个 ``request_order_info`` 工具。每次调用新建，避免跨进程共享可变状态。"""
 
     @tool("request_order_info", args_schema=OrderInfoInput)
     async def request_order_info(
         intent: Literal["create", "update"] = "create",
+        user_request: str | None = None,
         order_number: str | None = None,
         create_by: str | None = None,
         expected_arrival_date: str | None = None,
@@ -95,6 +138,8 @@ def order_info_tool() -> BaseTool:
         写订单前**必须**先调它：quantity、单价、零部件 ID 缺失时不要猜——
         编出来的数字会一路走到审批人面前，而审批人看不出哪些是用户说的、哪些是编的。
 
+        只用于建单/改单。``user_request`` 请照抄用户这次的原话或意图：里面说了「只查询/
+        只计算/不下单」时本工具直接拒绝，不会弹补字段卡。
         它会自动补默认值（订单号、创建人），所以只有真正需要人回答的字段才会问。
         用户回答后会重新校验，最多 5 轮；补不齐就返回失败，并说明还缺什么。
         """
@@ -102,6 +147,18 @@ def order_info_tool() -> BaseTool:
             raise ParamError(
                 f"intent 只能是 create 或 update，收到 {intent!r}",
                 hint="查询/分析订单不要调用本工具，直接用 order_page / order_get",
+            )
+
+        allowed, why = interrupt_allowed(user_request)
+        if not allowed:
+            return serialize(
+                ToolResult.failure(
+                    ParamError(
+                        f"{why}，这不像是建单/改单请求",
+                        hint="不要重试本工具，也不要猜字段：查询用 order_page / order_get，"
+                        "分析用对应查询工具；确实要下单时再按用户确认后的字段调用",
+                    )
+                )
             )
 
         draft: dict[str, Any] = {

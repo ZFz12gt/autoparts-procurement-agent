@@ -9,7 +9,10 @@
   阶段跟着 ``thread_id`` 持久化，不放开 result → planning 的话，第二次提问就永远
   停在「已完成」，进度条再也动不了。
 - **执行可以直接到结果**：不是每个问题都值得评审（「你好」也要走 grader 是浪费）。
+- **规划也可以直接到结果**：一轮就答完的简单请求不必假装自己「执行」过。
 - **评审可以打回执行**：这是回路的意义。打回不是失败，是「重做一次」。
+- 自环（executing → executing、reviewing → reviewing）写在表里但不产生事件：
+  ``advance`` 对同阶段是 no-op，留着是为了和参考实现的迁移表逐条对得上。
 - **thinking 是流开始前的占位态**：前端已经收到连接、但 before_agent 还没跑。
   它不是 DSL 阶段（不进 harness.yaml 的 phases 列表），只用于 SSE 的首帧。
 
@@ -64,13 +67,16 @@ PHASE_LABELS: dict[Phase, str] = {
 }
 
 #: 允许的迁移表。写成显式表而不是 if-else：加阶段时忘了配转换会变成 KeyError，
-#: 而不是一个悄悄放行的默认分支。
+#: 而不是一个悄悄放行的默认分支。逐条与参考实现对齐（含直连与自环），
+#: 这样两边对比时差异只会在「钩子怎么写」，不在「哪些边算合法」。
 ALLOWED_TRANSITIONS: dict[Phase | None, frozenset[Phase]] = {
-    None: frozenset({Phase.THINKING, Phase.PLANNING}),  # 新会话首轮
+    None: frozenset({Phase.PLANNING}),  # 新会话首轮（thinking 只是 SSE 占位，不进 state）
     Phase.THINKING: frozenset({Phase.PLANNING}),  # 仅流刚开始
-    Phase.PLANNING: frozenset({Phase.EXECUTING}),
-    Phase.EXECUTING: frozenset({Phase.REVIEWING, Phase.RESULT}),
-    Phase.REVIEWING: frozenset({Phase.EXECUTING, Phase.RESULT}),
+    # 规划完直接收尾：一轮答完的简单请求不必经过 executing
+    Phase.PLANNING: frozenset({Phase.EXECUTING, Phase.REVIEWING, Phase.RESULT}),
+    Phase.EXECUTING: frozenset({Phase.EXECUTING, Phase.REVIEWING, Phase.RESULT}),
+    # 评审打回执行是回路；评审原地不动是重评一次
+    Phase.REVIEWING: frozenset({Phase.REVIEWING, Phase.EXECUTING, Phase.RESULT}),
     # 新一轮对话回到 planning：阶段按 thread_id 持久化，不放开这条边，
     # 第二次提问就会被卡在 result 上（迁移失败只在日志里留一行 warning）。
     Phase.RESULT: frozenset({Phase.PLANNING, Phase.RESULT}),

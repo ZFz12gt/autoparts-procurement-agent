@@ -17,6 +17,15 @@ export interface SessionSummary {
 export interface SessionMessage {
   role: "user" | "assistant";
   content: string;
+  /** 历史里的工具卡片（后端的 display_messages）。旧会话没有，当空数组。 */
+  toolCalls?: SessionToolCall[];
+}
+
+/** 一张历史工具卡片：只要画卡片需要的字段，参数全文不进界面。 */
+export interface SessionToolCall {
+  name: string;
+  status: "running" | "ok" | "failed";
+  preview?: string;
 }
 
 export interface SessionDetail {
@@ -32,8 +41,30 @@ interface SummaryWire {
   updated_at: string;
 }
 
+interface MessageWire {
+  role: string;
+  content: string;
+  tool_calls?: { name: string; status?: string; preview?: string }[];
+}
+
 interface DetailWire extends SummaryWire {
-  messages: SessionMessage[];
+  messages: MessageWire[];
+}
+
+function messageOf(wire: MessageWire): SessionMessage {
+  const calls = Array.isArray(wire.tool_calls) ? wire.tool_calls : [];
+  return {
+    role: wire.role === "assistant" ? "assistant" : "user",
+    content: typeof wire.content === "string" ? wire.content : "",
+    toolCalls: calls
+      .filter((call) => call && typeof call.name === "string")
+      .map((call) => ({
+        name: call.name,
+        // 历史里还在 running = 那一轮没跑完，当失败画，不要留一个永远转圈的卡片
+        status: call.status === "failed" || call.status === "running" ? "failed" : "ok",
+        preview: typeof call.preview === "string" ? call.preview : undefined,
+      })),
+  };
 }
 
 function summaryOf(wire: SummaryWire): SessionSummary {
@@ -59,7 +90,7 @@ export async function getSession(id: string): Promise<SessionDetail> {
   return {
     id: payload.id,
     title: payload.title || "未命名会话",
-    messages: payload.messages ?? [],
+    messages: (payload.messages ?? []).map(messageOf),
   };
 }
 

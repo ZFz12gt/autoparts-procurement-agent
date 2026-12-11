@@ -119,7 +119,7 @@ describe("评审与打回", () => {
     const state = run([
       { type: "start", sessionId: "s1" },
       { type: "token", text: "库存看起来还行" },
-      { type: "review", verdict: "revise", reason: "没有数字", attempt: 1 },
+      { type: "review", verdict: "needs_revision", reason: "没有数字", attempt: 1 },
       { type: "token", text: "当前 3 条，缺口 12 件" },
     ]);
 
@@ -127,15 +127,24 @@ describe("评审与打回", () => {
   });
 
   it("评审通过也留一条说明（用户知道为什么多等了一会儿）", () => {
-    const state = run([{ type: "review", verdict: "pass", reason: "有数据支撑", attempt: 1 }]);
+    const state = run([{ type: "review", verdict: "satisfied", reason: "有数据支撑", attempt: 1 }]);
 
     expect(texts(state.items)).toEqual(["评审通过：有数据支撑"]);
   });
 
   it("评审超时只说一句「已放行」，不说「通过」", () => {
-    const state = run([{ type: "review", verdict: "timeout", reason: "评审超时", attempt: 1 }]);
+    const state = run([{ type: "review", verdict: "grader_error", reason: "评审超时", attempt: 1 }]);
 
     expect(texts(state.items)).toEqual(["评审未给出结论，已放行"]);
+  });
+
+  it("终态判定（failed / 重试用完）留一句「未通过」，但不清掉草稿", () => {
+    const state = run([
+      { type: "token", text: "答案" },
+      { type: "review", verdict: "max_iterations_reached", reason: "重试用完", attempt: 3 },
+    ]);
+
+    expect(texts(state.items)).toEqual(["答案", "评审未通过：重试用完"]);
   });
 });
 
