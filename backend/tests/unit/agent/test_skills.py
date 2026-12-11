@@ -310,6 +310,8 @@ def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> N
     assert seen[0].script.startswith("print('脚本跑起来了')")
     assert seen[0].argv == ("--url", "https://x")
     assert seen[0].network is False  # 没声明就是不给网络
+    # 技能目录要跟着走：执行器把它只读挂到 /skill，脚本才能读自己的数据文件
+    assert seen[0].home == (tmp_path / "bundle").resolve()
 
 
 def test_run_skill_network_is_only_what_the_skill_declares(tmp_path: Path) -> None:

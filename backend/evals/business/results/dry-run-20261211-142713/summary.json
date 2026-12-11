@@ -1,0 +1,11 @@
+{
+  "cases": 1,
+  "passed": 1,
+  "pass_rate": 1.0,
+  "tool_precision": 1.0,
+  "tool_recall": 1.0,
+  "avg_tools": 1.0,
+  "avg_duration_ms": 1.0,
+  "interrupted": 0,
+  "errors": 0
+}

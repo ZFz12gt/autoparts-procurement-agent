@@ -401,3 +401,33 @@ def test_an_explicit_profile_is_used_as_given(tmp_path: Path) -> None:
     argv = DockerSandbox(seccomp=profile).argv()
 
     assert f"seccomp={profile}" in argv
+
+
+# ---------------------------------------------------------------- 只读挂载
+
+
+def test_mount_is_read_only(tmp_path: Path) -> None:
+    """技能脚本要读自己的数据文件，但绝不能写回仓库。"""
+    argv = DockerSandbox().argv(mount=(tmp_path, "/skill"))
+
+    assert f"{tmp_path}:/skill:ro" in argv
+
+
+def test_output_and_mount_can_coexist(tmp_path: Path) -> None:
+    argv = DockerSandbox().argv(output_dir=str(tmp_path / "out"), mount=(tmp_path, "/skill"))
+
+    assert f"{tmp_path / 'out'}:/output" in argv
+    assert f"{tmp_path}:/skill:ro" in argv
+
+
+async def test_pool_refuses_to_mount(tmp_path: Path) -> None:
+    """复用的容器不重启，挂载加不进去：要明确报错，而不是悄悄忽略。"""
+    from autoparts.agent.sandbox_pool import SandboxPool
+
+    async def runner(_argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        return 0, "", ""
+
+    pool = SandboxPool(runner=runner, size=1)
+
+    with pytest.raises(Exception, match="预热池不支持挂载"):
+        await pool.run("print(1)", mount=(tmp_path, "/skill"))

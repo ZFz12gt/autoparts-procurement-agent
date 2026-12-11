@@ -129,7 +129,11 @@ def _skill_runner(
         # 技能脚本是仓库里经过评审的代码，不受 run_python 那份「模型代码白名单」约束；
         # 容器限制照旧（只读、无 root、cap-drop、超时）。
         sandbox = online if run.network else plain
-        result = await sandbox.run(run.script, args=run.argv, network=run.network)
+        # 技能目录只读挂到 /skill：脚本能读同目录的数据文件，但写不回去
+        mount = (run.home, "/skill") if run.home is not None else None
+        result = await sandbox.run(
+            run.script, args=run.argv, network=run.network, mount=mount
+        )
         return result.exit_code, f"{result.stdout}{result.stderr}".strip()
 
     return _run

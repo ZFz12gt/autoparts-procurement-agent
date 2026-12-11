@@ -128,6 +128,7 @@
 - [x] **C77** `fix(agent): 模型工厂漏传 base_url；补替身模型做全链路验收`
 - [x] **C78** `feat(agent): 沙箱绑自定义 seccomp 允许表`
 - [x] **C79** `feat(evals): 客户端侧驱动采集与 trace 对账`
+- [x] **C80** `feat(agent): 技能目录只读挂载，脚本能读自己的数据文件`
 
 ---
 

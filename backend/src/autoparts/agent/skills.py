@@ -58,15 +58,21 @@ MAX_RESOURCE = 8000
 class SkillRun:
     """一次技能执行。脚本**内容**而不是路径：执行器把它从 stdin 喂给容器里的 python。
 
-    为什么这样做：沙箱根文件系统只读、也不挂载宿主目录，容器里根本没有那个 .py 文件。
-    把源码灌进 stdin 就不用为了「跑一个脚本」引入挂载或目录同步——少一条路，
-    就少一个「同步没做对」的故障模式。
+    为什么脚本走 stdin：沙箱根文件系统只读，容器里没有那个 .py 文件，把源码灌进 stdin
+    就不用为了「跑一个脚本」把代码写进容器——少一条路，就少一个「同步没做对」的故障模式。
+
+    但**数据文件**没法走 stdin（脚本要按相对路径打开它），所以技能目录单独以只读方式
+    挂到容器 ``/skill``：脚本用 ``open('/skill/template.csv')`` 读自己的资源，
+    写不回去（根文件系统仍然只读，挂载也是 ``:ro``）。
     """
 
     script: str
     argv: tuple[str, ...] = ()
     #: 只有 front-matter 声明 ``runtime.network: true`` 的技能才会拿到 True
     network: bool = False
+    #: 技能目录。给了就以**只读**方式挂到容器 ``/skill``，脚本能读自己的数据文件
+    #: （``open('/skill/template.csv')``），但写不回去——根文件系统仍然只读。
+    home: Path | None = None
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -343,6 +349,7 @@ def _run_tool(
                 script=script_path.read_text(encoding="utf-8"),
                 argv=tuple(argv),
                 network=bool(runtime.get("network")),
+                home=home,
             )
         )
         payload = {

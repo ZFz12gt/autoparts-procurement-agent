@@ -165,8 +165,15 @@ class SandboxPool:
         args: Sequence[str] = (),
         network: bool = False,
         collect: bool | None = None,
+        mount: tuple[Path, str] | None = None,
         user: str | None = None,
     ) -> SandboxResult:
+        if mount is not None:
+            # 复用的容器不重新启动，挂载加不进去；技能脚本因此走独立容器
+            raise InfrastructureError(
+                "预热池不支持挂载目录",
+                hint="需要读技能资源文件的场景用一次性容器",
+            )
         if collect:
             # 池子里的容器是复用的：取文件会把它变成一次性容器，那就不是池子了
             raise InfrastructureError(

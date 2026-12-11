@@ -172,6 +172,7 @@ class CodeRunner(Protocol):
         args: Sequence[str] = (),
         network: bool = False,
         collect: bool | None = None,
+        mount: tuple[Path, str] | None = None,
     ) -> SandboxResult: ...
 
 
@@ -238,17 +239,28 @@ class DockerSandbox:
     def supports_files(self) -> bool:
         return self._collect
 
-    def argv(self, *args: str, output_dir: str | None = None) -> list[str]:
+    def argv(
+        self,
+        *args: str,
+        output_dir: str | None = None,
+        mount: tuple[Path, str] | None = None,
+    ) -> list[str]:
         """容器启动命令。``output_dir`` 给定时把宿主目录挂到 /output——产物通道。
 
         为什么用挂载而不是 `docker cp`：容器里的 /tmp 是 tmpfs，**容器一退出内容就没了**，
         拷都来不及（这条是被真机打脸发现的）。挂载的目录在容器退出后还在，直接读宿主即可，
         顺带省掉「拷完必须删容器」那套清理逻辑。
         """
-        mount = ["-v", f"{output_dir}:/output"] if output_dir else []
+        volumes: list[str] = []
+        if output_dir:
+            volumes.extend(["-v", f"{output_dir}:/output"])
+        if mount is not None:
+            # 只读挂载：技能脚本要读自己目录里的数据文件，但绝不能写回去
+            host, target = mount
+            volumes.extend(["-v", f"{host}:{target}:ro"])
         return [
             "docker", "run", "--rm", "--interactive",
-            *mount,
+            *volumes,
             *lockdown_args(network=self._network, seccomp=self._seccomp),
             self._image, "python", "-", *args,
         ]
@@ -260,6 +272,7 @@ class DockerSandbox:
         args: Sequence[str] = (),
         network: bool = False,
         collect: bool | None = None,
+        mount: tuple[Path, str] | None = None,
     ) -> SandboxResult:
         if network and not self._network:
             # 网络是构造期决定的：想联网就得建一个带网络的执行器，不能在这里临时放开
@@ -269,16 +282,20 @@ class DockerSandbox:
             )
         wants_files = self._collect if collect is None else collect
         async with self._slots:
-            return await self._run_one(code, args, wants_files)
+            return await self._run_one(code, args, wants_files, mount)
 
     async def _run_one(
-        self, code: str, args: Sequence[str], collect: bool
+        self,
+        code: str,
+        args: Sequence[str],
+        collect: bool,
+        mount: tuple[Path, str] | None = None,
     ) -> SandboxResult:
         """执行一次。``collect`` 时多挂一个宿主目录并读回里面的文件。"""
         output_dir = tempfile.mkdtemp(prefix="autoparts-out-") if collect else None
         try:
             exit_code, out, err = await self._runner(
-                self.argv(*args, output_dir=output_dir), code, self._timeout
+                self.argv(*args, output_dir=output_dir, mount=mount), code, self._timeout
             )
             files = _read_files(Path(output_dir), exit_code) if output_dir else ()
         except TimeoutError as exc:

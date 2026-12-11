@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -209,3 +211,65 @@ async def test_pool_containers_carry_the_seccomp_profile() -> None:
     # 不是路径——这反而更好：能直接确认「绑的是我们这份，不是 builtin」
     assert "seccomp=" in out.stdout
     assert "SCMP_ACT_ERRNO" in out.stdout
+
+
+async def test_a_skill_can_read_its_own_data_files(tmp_path: Path) -> None:
+    """技能资源文件的通道：目录只读挂到 /skill，脚本按绝对路径读。
+
+    这正是「脚本走 stdin」留下的缺口：脚本能读到，但读不到同目录的数据。
+    """
+    (tmp_path / "template.csv").write_bytes("型号,数量\nBP-01,5\n".encode())
+    code = (
+        "with open('/skill/template.csv') as fh:\n"
+        "    rows = fh.read().strip().split('\\n')\n"
+        "print(len(rows), rows[1])\n"
+    )
+
+    result = await _sandbox().run(code, mount=(tmp_path, "/skill"))
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "2 BP-01,5"
+
+
+async def test_the_mounted_directory_is_read_only(tmp_path: Path) -> None:
+    """挂载是 :ro，脚本写不回去——否则模型能改仓库里的技能。"""
+    code = "open('/skill/hacked.txt', 'w').write('x')\nprint('WROTE')\n"
+
+    result = await _sandbox().run(code, mount=(tmp_path, "/skill"))
+
+    assert "WROTE" not in result.stdout
+    assert not (tmp_path / "hacked.txt").exists()
+
+
+async def test_a_skill_script_can_read_its_data_file(tmp_path: Path) -> None:
+    """整条技能链路：run_skill → SkillRun.home → 只读挂到 /skill → 脚本读数据文件。"""
+    from autoparts.agent.skills import load_skills, skill_tools
+
+    skill = tmp_path / "csv-summary"
+    skill.mkdir()
+    (skill / "data.csv").write_bytes(b"model,qty\nBP-01,5\nAP-02,7\n")
+    (skill / "SKILL.md").write_text(
+        "---\nname: csv-summary\ndescription: 汇总自带数据的数量\n"
+        "runtime:\n  entry: run.py\n---\n\n# 汇总\n",
+        encoding="utf-8",
+    )
+    (skill / "run.py").write_text(
+        "import csv\n"
+        "with open('/skill/data.csv') as fh:\n"
+        "    rows = list(csv.DictReader(fh))\n"
+        "print(sum(int(row['qty']) for row in rows))\n",
+        encoding="utf-8",
+    )
+    box = _sandbox()
+
+    async def runner(run: object) -> tuple[int, str]:
+        mount = (run.home, "/skill") if run.home else None  # type: ignore[attr-defined]
+        result = await box.run(run.script, mount=mount)  # type: ignore[attr-defined]
+        return result.exit_code, result.stdout
+
+    tools = {item.name: item for item in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    output = await tools["run_skill"].ainvoke({"name": "csv-summary"})
+
+    payload = json.loads(output)
+    assert payload["data"]["output"].strip() == "12"
