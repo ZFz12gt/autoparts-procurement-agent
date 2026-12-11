@@ -8,15 +8,27 @@
 | event | 何时发 | data |
 | --- | --- | --- |
 | start | 会话开始 | sessionId |
-| token | 模型吐字 | text |
-| tool_start | 开始调工具 | name, arguments |
-| tool_end | 工具返回 | name, ok, preview |
+| thinking | 模型开始/结束思考 | state: start 或 end |
+| token | 模型吐字 | text, source |
+| tool_args | 工具参数成形 | id, name, args |
+| tool_start | 开始调工具 | id, name, arguments |
+| tool_result | 工具正文 | id, name, content |
+| tool_end | 工具返回 | id, name, ok, preview |
 | phase | 阶段变化 | phase, label |
 | todo_update | 待办清单变化 | todos[] |
-| review | 评审结论 | verdict, reason, attempt |
+| review | 评审结论 | verdict, reason, attempt, criteria[] |
 | approval | 等待人工审批 | approvalId, tool, arguments, reason |
-| done | 正常结束 | sessionId, answer, toolCalls |
+| interrupt | 等待补充信息 | approvalId, kind, problems[], draft |
+| done | 正常结束 | sessionId, answer, toolCalls, interrupted |
 | error | 流中断 | code, errorType, message, hint |
+
+兼容性说明（与旧前端对齐，别随手改）：
+- ``tool_start``/``tool_result``/``tool_end`` 都带 ``id``。同名工具一轮里会被调多次，
+  只靠 name 配对，并发时卡片会互相覆盖；
+- ``token`` 带 ``source``，子 Agent 的输出要能和主 Agent 区分开，否则前端无法把它
+  挂到「正在运行的委派任务」下面；
+- ``done`` 带 ``interrupted``。停在审批上的回合也会发 done 之外的分支，前端要能区分
+  「结束了」和「等你点」。
 
 错误也走事件而不是 HTTP 状态码：流已经开始了，此时改状态码没有意义
 （浏览器只会看到「响应体不合法」）。所以失败必须是一帧结构化的 error。
@@ -34,17 +46,24 @@ __all__ = [
     "done_event",
     "encode",
     "error_event",
+    "interrupt_event",
     "phase_event",
     "review_event",
     "start_event",
+    "thinking_event",
     "todo_event",
     "token_event",
+    "tool_args_event",
     "tool_end_event",
+    "tool_result_event",
     "tool_start_event",
 ]
 
 #: 工具返回的预览长度：前端工具卡片只显示一小段，全文留在服务端日志里
 PREVIEW_LIMIT = 600
+
+#: ``tool_result`` 正文上限。比 preview 宽一点：前端展开卡片时用这份。
+RESULT_LIMIT = 2000
 
 
 def encode(event_name: str, data: dict[str, Any]) -> str:
@@ -55,6 +74,15 @@ def encode(event_name: str, data: dict[str, Any]) -> str:
 
 def start_event(session_id: str) -> str:
     return encode("start", {"sessionId": session_id})
+
+
+def thinking_event(state: str) -> str:
+    """模型思考的起止。``state`` 只能是 start / end。
+
+    前端靠这对事件挂「深度思考中」动画。只有 start 没有 end 时，动画会一直转下去——
+    所以调用方必须在第一帧实质内容时补一个 end（包括异常分支）。
+    """
+    return encode("thinking", {"state": state})
 
 
 def phase_event(phase: str, label: str) -> str:
@@ -76,25 +104,65 @@ def approval_event(pending: dict[str, Any]) -> str:
     return encode("approval", pending)
 
 
-def review_event(verdict: str, reason: str, attempt: int) -> str:
-    """评审结论。打回时前端把原因显示出来，用户才知道为什么又生成了一遍。"""
-    return encode("review", {"verdict": verdict, "reason": reason, "attempt": attempt})
+def interrupt_event(pending: dict[str, Any]) -> str:
+    """等待用户补充信息（非审批类中断，例如缺订单字段）。
+
+    和 ``approval`` 分开一个事件名：审批卡上有「批准/拒绝」，而补字段卡上要的是
+    输入框——两者的按钮完全不同。用同一个事件名 + ``kind`` 区分，前端必然有一天
+    会把补字段卡渲染成审批卡（默认可渲染就是会渲染）。
+    """
+    return encode("interrupt", pending)
 
 
-def token_event(text: str) -> str:
-    return encode("token", {"text": text})
+def review_event(
+    verdict: str, reason: str, attempt: int, criteria: list[dict[str, Any]] | None = None
+) -> str:
+    """评审结论。打回时前端把原因显示出来，用户才知道为什么又生成了一遍。
+
+    ``criteria`` 是逐条标准的命中情况（可选）：只给结论不给依据，用户没法判断
+    「它到底按什么标准打回的」。拿不到就传空，前端那一块不渲染。
+    """
+    return encode(
+        "review",
+        {"verdict": verdict, "reason": reason, "attempt": attempt, "criteria": criteria or []},
+    )
 
 
-def tool_start_event(name: str, arguments: Any) -> str:
-    return encode("tool_start", {"name": name, "arguments": arguments})
+def token_event(text: str, source: str = "main") -> str:
+    """一个文本增量。``source`` 是产出它的 Agent（main / 子 Agent 名）。"""
+    return encode("token", {"text": text, "source": source})
 
 
-def tool_end_event(name: str, output: str) -> str:
+def tool_args_event(tool_id: str, name: str, args: Any) -> str:
+    """工具参数成形。和 ``tool_start`` 分开是因为参数是累积出来的：
+    先给半截，模型补完再给一次，前端靠 id 原地更新而不是新建卡片。"""
+    return encode("tool_args", {"id": tool_id, "name": name, "args": args})
+
+
+def tool_start_event(name: str, arguments: Any, tool_id: str = "") -> str:
+    return encode("tool_start", {"id": tool_id, "name": name, "arguments": arguments})
+
+
+def tool_result_event(name: str, output: str, tool_id: str = "") -> str:
+    """工具返回的正文（比 preview 长）。前端展开卡片时读它。"""
+    return encode(
+        "tool_result",
+        {
+            "id": tool_id,
+            "name": name,
+            "content": output[:RESULT_LIMIT],
+            "truncated": len(output) > RESULT_LIMIT,
+        },
+    )
+
+
+def tool_end_event(name: str, output: str, tool_id: str = "") -> str:
     """工具结果只发预览 + ok/errorType，前端据此画卡片（绿/黄/红）。"""
     ok, error_type = _read_status(output)
     return encode(
         "tool_end",
         {
+            "id": tool_id,
             "name": name,
             "ok": ok,
             "errorType": error_type,
@@ -104,8 +172,18 @@ def tool_end_event(name: str, output: str) -> str:
     )
 
 
-def done_event(session_id: str, answer: str, tool_calls: int) -> str:
-    return encode("done", {"sessionId": session_id, "answer": answer, "toolCalls": tool_calls})
+def done_event(
+    session_id: str, answer: str, tool_calls: int, *, interrupted: bool = False
+) -> str:
+    return encode(
+        "done",
+        {
+            "sessionId": session_id,
+            "answer": answer,
+            "toolCalls": tool_calls,
+            "interrupted": interrupted,
+        },
+    )
 
 
 def error_event(exc: AppError) -> str:

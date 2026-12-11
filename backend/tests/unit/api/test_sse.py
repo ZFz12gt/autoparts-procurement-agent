@@ -88,7 +88,19 @@ def test_tool_end_truncates_long_preview() -> None:
 def test_done_carries_answer_and_tool_count() -> None:
     _, data = parse(done_event("s1", "一共 3 条", 2))
 
-    assert data == {"sessionId": "s1", "answer": "一共 3 条", "toolCalls": 2}
+    assert data == {
+        "sessionId": "s1",
+        "answer": "一共 3 条",
+        "toolCalls": 2,
+        "interrupted": False,
+    }
+
+
+def test_done_marks_interrupted_turns() -> None:
+    """停在审批上的回合也要能让前端区分「结束了」和「等你点」。"""
+    _, data = parse(done_event("s1", "", 1, interrupted=True))
+
+    assert data["interrupted"] is True
 
 
 def test_error_event_exposes_code_type_and_hint() -> None:

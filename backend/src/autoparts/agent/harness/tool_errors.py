@@ -22,6 +22,7 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
+from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from ...shared.envelope import ToolResult, serialize
@@ -63,8 +64,12 @@ def _record(name: str, content: str) -> None:
 class ToolErrorMiddleware(AgentMiddleware):
     """把工具异常变回「模型能读懂的失败信封」。
 
-    只兜 ``Exception``，不碰 ``BaseException``：``KeyboardInterrupt``、``CancelledError``
-    是控制流，吞掉它们会让进程停不下来或恢复不了中断。
+    两个不能兜的东西：
+    - ``BaseException``（``KeyboardInterrupt`` / ``CancelledError``）：控制流，吞掉会让
+      进程停不下来或恢复不了；
+    - ``GraphBubbleUp``（``GraphInterrupt`` 的基类）：中断是**控制流不是错误**。
+      兜住它就等于把「停下来问用户」变成一个「工具失败了」的信封——人永远等不到
+      那张卡，Agent 会以为用户拒绝了。这个 bug 只有在真的跑一次中断时才看得出。
     """
 
     async def awrap_tool_call(
@@ -76,6 +81,8 @@ class ToolErrorMiddleware(AgentMiddleware):
         name = str(tool_call.get("name", ""))
         try:
             return await handler(request)
+        except GraphBubbleUp:
+            raise  # 中断 / 跳转是控制流，必须让它穿到底
         except AppError as exc:
             # 业务代码主动抛的错：原样转成信封，message/hint 都已经是给模型看的
             logger.info("tool %s rejected: %s", name, exc.message)
@@ -94,6 +101,8 @@ class ToolErrorMiddleware(AgentMiddleware):
         name = str(tool_call.get("name", ""))
         try:
             return handler(request)
+        except GraphBubbleUp:
+            raise
         except AppError as exc:
             logger.info("tool %s rejected: %s", name, exc.message)
             return _failed(tool_call, ToolResult.failure(exc))

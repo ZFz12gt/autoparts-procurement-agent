@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from fastapi import APIRouter
@@ -31,12 +32,14 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
+from ...agent.harness.approval import is_write_tool
 from ...agent.harness.limits import escalate
 from ...agent.harness.router import route_async
 from ...agent.harness.tool_errors import track_failures
 from ...agent.request_scope import use_user
+from ...agent.subagents import DELEGATE_TOOL
 from ...agent.tracing import TraceRecorder
-from ...shared.errors import AppError, BusinessError, InfrastructureError
+from ...shared.errors import AccessError, AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
 from ..context import AppContext, AppContextDep
 from ..sse import (
@@ -44,12 +47,16 @@ from ..sse import (
     approval_event,
     done_event,
     error_event,
+    interrupt_event,
     phase_event,
     review_event,
     start_event,
+    thinking_event,
     todo_event,
     token_event,
+    tool_args_event,
     tool_end_event,
+    tool_result_event,
     tool_start_event,
 )
 
@@ -77,7 +84,31 @@ class ChatRequest(BaseModel):
 class ApprovalVote(BaseModel):
     session_id: str = Field(description="等待审批的会话")
     approval_id: str = Field(description="approval 事件里给的 approvalId")
-    decision: Literal["approve", "reject"] = Field(description="批准或拒绝")
+    decision: Literal["approve", "reject", "edit"] = Field(
+        description="批准 / 拒绝 / 改参数后再执行"
+    )
+    #: ``decision=edit`` 时的新参数（整份替换，不是增量）。
+    #: 只有 ``edit`` 用得上，其它决策传了也忽略。
+    arguments: dict[str, Any] | None = Field(
+        default=None, description="decision=edit 时的新参数，整份替换 tool_args"
+    )
+    #: 会话归属。带上的话会与库里记录的 owner 比对，不同就 403。
+    user_id: str = Field(default="", max_length=64, description="会话归属，用于越权校验")
+
+
+class ResumeVote(BaseModel):
+    """通用恢复：把 ``data`` 原样交回中断点。
+
+    审批能用 ``approval`` 接口（语义清楚、前端好写），但「补订单字段」这种中断的
+    恢复值是一组字段，不是 approve/reject。给它开一个新接口比把 ``decision``
+    扩成一个任意结构要好：审批的本地校验（approvalId 必须匹配）不能因为多了一种
+    中断而变松。
+    """
+
+    session_id: str = Field(description="停在中断上的会话")
+    approval_id: str = Field(description="中断事件里给的 approvalId")
+    data: dict[str, Any] = Field(description="回给中断点的数据，形状由中断的 kind 决定")
+    user_id: str = Field(default="", max_length=64, description="会话归属，用于越权校验")
 
 
 @router.post("/chat")
@@ -89,6 +120,8 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
             f"会话 {payload.session_id} 不存在",
             hint="会话可能已过期；不带 sessionId 重新开一个",
         )
+    if session is not None:
+        _check_owner(session.user_id, payload.user_id)
     current = session or await context.store.acreate(
         user_id=payload.user_id, username=payload.username
     )
@@ -105,17 +138,34 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
     )
 
 
+def _check_owner(owner: str, caller: str) -> None:
+    """会话归属。两边都非空时才比——不区分用户是本项目的合法部署方式（演示、单机）。
+
+    为什么必须校验：只要知道 sessionId 就能续聊，等于把别人的对话历史（含审批卡片）
+    连同沙箱工作区一起交出去。
+    """
+    if owner and caller and owner != caller:
+        raise AccessError(
+            "该会话不属于当前用户",
+            hint="从自己的历史列表重新打开，或不带 user_id 使用单用户模式",
+        )
+
+
 @router.get("/chat/{session_id}/state")
-async def turn_state(session_id: str, context: AppContextDep) -> dict[str, Any]:
+async def turn_state(
+    session_id: str, context: AppContextDep, user_id: str = ""
+) -> dict[str, Any]:
     """这一轮是不是停在等审批。
 
     前端刷新页面后要能恢复「有一张审批卡在等我」的状态：只靠内存里的 SSE 流做不到，
     流已经断了。所以给一个显式的查询口，返回中断详情（没有就 null）。
     """
-    if await context.store.aget(session_id) is None:
+    session = await context.store.aget(session_id)
+    if session is None:
         raise BusinessError(
             f"会话 {session_id} 不存在", hint="会话可能已过期；从历史列表重新打开"
         )
+    _check_owner(session.user_id, user_id)
     pending = await _pending_of(context, session_id)
     return {"sessionId": session_id, "interrupted": pending is not None, "pending": pending}
 
@@ -123,10 +173,12 @@ async def turn_state(session_id: str, context: AppContextDep) -> dict[str, Any]:
 @router.post("/chat/approval")
 async def approval(payload: ApprovalVote, context: AppContextDep) -> StreamingResponse:
     """批准/拒绝后继续同一回合。校验 approvalId，防止重复提交或旧页面误批。"""
-    if await context.store.aget(payload.session_id) is None:
+    session = await context.store.aget(payload.session_id)
+    if session is None:
         raise BusinessError(
             f"会话 {payload.session_id} 不存在", hint="重新发起一次对话；审批状态不会跨会话保留"
         )
+    _check_owner(session.user_id, payload.user_id)
     pending = await _pending_of(context, payload.session_id)
     if pending is None:
         raise BusinessError(
@@ -139,7 +191,44 @@ async def approval(payload: ApprovalVote, context: AppContextDep) -> StreamingRe
             hint="页面上可能是过期的审批卡；用最新的一帧 approval 事件里的 approvalId",
         )
     return StreamingResponse(
-        _resume(context, payload.session_id, payload.decision),
+        _resume(
+            context,
+            payload.session_id,
+            payload.decision,
+            arguments=payload.arguments,
+            user_id=session.user_id,
+        ),
+        media_type="text/event-stream",
+        headers=STREAM_HEADERS,
+    )
+
+
+@router.post("/chat/resume")
+async def resume(payload: ResumeVote, context: AppContextDep) -> StreamingResponse:
+    """把任意数据交回中断点（补字段、表单等非审批中断用）。
+
+    与 ``/chat/approval`` 一样校验 approvalId：没有它，一个旧页面就能往一个已经
+    恢复过的回合里再塞一次数据，模型会以为用户又答了一遍。
+    """
+    session = await context.store.aget(payload.session_id)
+    if session is None:
+        raise BusinessError(
+            f"会话 {payload.session_id} 不存在", hint="重新发起一次对话；中断状态不会跨会话保留"
+        )
+    _check_owner(session.user_id, payload.user_id)
+    pending = await _pending_of(context, payload.session_id)
+    if pending is None:
+        raise BusinessError(
+            "当前没有等待补充的操作",
+            hint="可能已经处理过；发新消息即可继续",
+        )
+    if pending["approvalId"] != payload.approval_id:
+        raise BusinessError(
+            "中断编号不匹配",
+            hint="用最新的一帧事件里的 approvalId，不要用页面缓存里的",
+        )
+    return StreamingResponse(
+        _resume_data(context, payload.session_id, payload.data, user_id=session.user_id),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )
@@ -154,6 +243,14 @@ class TurnState:
         self.answer = ""
         self.tool_calls = 0
         self.pending: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Frames:
+    """一个图事件要发出去的一批帧。``tool_call`` 表示这算一次工具调用。"""
+
+    frames: tuple[str, ...]
+    tool_call: bool = False
 
 
 async def _turn(
@@ -203,7 +300,7 @@ async def _turn_locked(
                 # 审批前先把提问落库：答案要等用户点完才有，但问题已经发生了
                 await context.store.aappend(session_id, [HumanMessage(message)])
                 await _save_trace(context, trace, status="approval")
-                yield approval_event(turn.pending)
+                yield _pending_frame(turn.pending)
                 return
             if not turn.answer:
                 await _save_trace(context, trace, status="no_answer")
@@ -230,8 +327,20 @@ async def _turn_locked(
                 tool_names=[span.name for span in trace.tools],
             )
             trace.reviewed(outcome.verdict.value, attempt, outcome.reason)
-            yield review_event(outcome.verdict.value, outcome.reason, attempt)
+            yield review_event(
+                outcome.verdict.value, outcome.reason, attempt, list(outcome.criteria)
+            )
             if outcome.passed:
+                break
+            if _wrote_data(trace):
+                # 写操作已经落库，再跑一遍会把 order_create / inventory_outbound
+                # 重新执行一次（审批只拦得住第一次：重跑时参数已经不是模型新生成的）。
+                # 这类回合只评审一次，结论作为提醒交给用户，不再重跑。
+                logger.warning(
+                    "评审未通过但本轮已写入数据，不再重跑：%s（%s）",
+                    outcome.reason,
+                    [span.name for span in trace.tools if is_write_tool(span.name)],
+                )
                 break
             # 带着评审意见重跑：把上一轮的回答留在历史里，模型才知道要改什么
             messages = [
@@ -256,17 +365,25 @@ async def _turn_locked(
 
 
 async def _resume(
-    context: AppContext, session_id: str, decision: str, *, user_id: str | None = None
+    context: AppContext,
+    session_id: str,
+    decision: str,
+    *,
+    arguments: dict[str, Any] | None = None,
+    user_id: str | None = None,
 ) -> AsyncIterator[str]:
     """从断点继续。恢复后**不再评审**：这一轮的主体已经在审批前跑完了，
     再打回会变成「批了又重做」，与用户的确认动作冲突。"""
     with use_user(user_id):
-        async for frame in _resume_locked(context, session_id, decision):
+        async for frame in _resume_locked(context, session_id, decision, arguments):
             yield frame
 
 
 async def _resume_locked(
-    context: AppContext, session_id: str, decision: str
+    context: AppContext,
+    session_id: str,
+    decision: str,
+    arguments: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     yield start_event(session_id)
     turn = TurnState()
@@ -274,14 +391,19 @@ async def _resume_locked(
     # 恢复轮不走路由：是人在点按钮，不是模型判任务类型。但 trace 里必须留一笔，
     # 否则「这条回合为什么没走过路由」在汇总里看起来像丢数据。
     trace.routed(source="explicit", task_type="approval", review=False)
+    # 中断的恢复值原样回给 ``interrupt()``：approve/reject 就是一个字符串，
+    # edit 要带上人的新参数，ApprovalMiddleware 才接得住。
+    resume: Any = (
+        {"decision": "edit", "arguments": arguments or {}} if decision == "edit" else decision
+    )
     try:
         async for frame in _stream(
-            context, session_id, Command(resume=decision), turn, trace
+            context, session_id, Command(resume=resume), turn, trace
         ):
             yield frame
         if turn.pending is not None:  # 一回合里有第二个写工具
             await _save_trace(context, trace, status="approval")
-            yield approval_event(turn.pending)
+            yield _pending_frame(turn.pending)
             return
         if not turn.answer:
             await _save_trace(context, trace, status="no_answer")
@@ -303,6 +425,58 @@ async def _resume_locked(
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
+async def _resume_data(
+    context: AppContext,
+    session_id: str,
+    data: dict[str, Any],
+    *,
+    user_id: str | None = None,
+) -> AsyncIterator[str]:
+    """把任意数据交回中断点。与 ``_resume`` 的区别只在恢复值：这里是一个 dict。
+
+    恢复后同样**不再评审**：用户刚亲手填过字段，再打回重做等于说他填错了。
+    """
+    with use_user(user_id):
+        async for frame in _resume_data_locked(context, session_id, data):
+            yield frame
+
+
+async def _resume_data_locked(
+    context: AppContext, session_id: str, data: dict[str, Any]
+) -> AsyncIterator[str]:
+    yield start_event(session_id)
+    turn = TurnState()
+    trace = TraceRecorder(session_id=session_id, question="[补充信息]")
+    trace.routed(source="explicit", task_type="interrupt", review=False)
+    try:
+        async for frame in _stream(
+            context, session_id, Command(resume=data), turn, trace
+        ):
+            yield frame
+        if turn.pending is not None:  # 补完一轮还缺：继续停在中断上
+            await _save_trace(context, trace, status="approval")
+            yield _pending_frame(turn.pending)
+            return
+        if not turn.answer:
+            await _save_trace(context, trace, status="no_answer")
+            yield _no_answer()
+            return
+    except AppError as exc:
+        logger.warning("interrupt resume failed: %s", exc)
+        await _save_trace(context, trace, status="error", error=exc.message)
+        yield error_event(exc)
+        return
+    except Exception as exc:  # 边界：同上
+        logger.exception("interrupt resume crashed: %s", exc)
+        await _save_trace(context, trace, status="error", error=str(exc))
+        yield _crashed()
+        return
+
+    await context.store.aappend(session_id, [AIMessage(turn.answer)])
+    await _save_trace(context, trace, status="done")
+    yield done_event(session_id, turn.answer, turn.tool_calls)
+
+
 async def _stream(
     context: AppContext,
     session_id: str,
@@ -310,41 +484,68 @@ async def _stream(
     turn: TurnState,
     trace: TraceRecorder,
 ) -> AsyncIterator[str]:
-    """把图的执行翻译成 SSE 帧，并把结果收进 ``turn``。"""
+    """把图的执行翻译成 SSE 帧，并把结果收进 ``turn``。
+
+    三个隐形的状态得在这里维护，图的钩子给不了：
+    - ``thinking``：首帧之前模型还没开始干活，前端靠这对帧挂动画，**任何退出路径
+      都必须把 end 补上**，否则动画一直转；
+    - ``source``：子 Agent 的 token 要能和主 Agent 区分开，否则前端没法把它挂到
+      正在运行的委派任务下面（委派工具的开/结束就是唯一可靠的嵌套信号）；
+    - ``buffer``：只在「最后一个模型调用」上累积，否则把「我准备调工具」的碎话
+      也拼进最终答案里。
+    """
     buffer: list[str] = []
     tool_calls = 0
+    source = "main"
+    depth = 0
+    thinking = True
+    yield thinking_event("start")
     config: RunnableConfig = {"configurable": {"thread_id": session_id}}
-    with track_failures() as failures:
-        async for event in context.agent.graph.astream_events(
-            payload, config=config, version="v2"
-        ):
-            _record(trace, event)
-            frame = _frame(event)
-            if frame is None:
-                continue
-            if isinstance(frame, tuple):  # 工具计数，不是要发出去的帧
-                tool_calls += 1
-                yield frame[0]
-            elif frame == "reset":
-                buffer.clear()
-            elif frame.startswith("token:"):
-                text = frame[len("token:") :]
-                if text:  # 空 token 不发：前端会多出一堆无意义的帧
-                    buffer.append(text)
-                    yield token_event(text)
-            elif frame.startswith("phase:"):
-                phase, _, label = frame[len("phase:") :].partition("|")
-                trace.phase(phase)
-                yield phase_event(phase, label or phase)
-            elif frame.startswith("todos:"):
-                yield todo_event(json.loads(frame[len("todos:") :]))
-            else:
-                yield frame
-    # 被异常兜底接住的工具没有走正常执行路径，on_tool_end 不会触发：这里补上结束帧，
-    # 否则前端会留一张永远转圈的工具卡片。
-    for name, preview in failures:
-        trace.record_failure(name, _error_type_of(preview))
-        yield tool_end_event(name, preview)  # preview 是失败信封，ok/errorType 从里面读
+    try:
+        with track_failures() as failures:
+            async for event in context.agent.graph.astream_events(
+                payload, config=config, version="v2"
+            ):
+                _record(trace, event)
+                kind = event.get("event")
+                name = str(event.get("name", ""))
+                if kind == "on_tool_start" and name == DELEGATE_TOOL:
+                    depth += 1
+                    source = "subagent"
+                batch = _frame(event)
+                if batch is not None:
+                    for frame in batch.frames:
+                        if thinking and _is_substantive(frame):
+                            thinking = False
+                            yield thinking_event("end")
+                        if frame == "reset":
+                            buffer.clear()
+                        elif frame.startswith("token:"):
+                            text = frame[len("token:") :]
+                            if text:  # 空 token 不发：前端会多出一堆无意义的帧
+                                buffer.append(text)
+                                yield token_event(text, source)
+                        elif frame.startswith("phase:"):
+                            phase, _, label = frame[len("phase:") :].partition("|")
+                            trace.phase(phase)
+                            yield phase_event(phase, label or phase)
+                        elif frame.startswith("todos:"):
+                            yield todo_event(json.loads(frame[len("todos:") :]))
+                        else:
+                            yield frame
+                    if batch.tool_call:
+                        tool_calls += 1
+                if kind == "on_tool_end" and name == DELEGATE_TOOL:
+                    depth = max(0, depth - 1)
+                    source = "subagent" if depth else "main"
+        # 被异常兜底接住的工具没有走正常执行路径，on_tool_end 不会触发：这里补上结束帧，
+        # 否则前端会留一张永远转圈的工具卡片。
+        for failed_name, preview in failures:
+            trace.record_failure(failed_name, _error_type_of(preview))
+            yield tool_end_event(failed_name, preview)  # ok/errorType 从失败信封里读
+    finally:
+        if thinking:  # 一个 token 都没吐就结束（或抛错）时，动画也得停
+            yield thinking_event("end")
 
     turn.answer = "".join(buffer).strip()
     turn.tool_calls = tool_calls
@@ -352,15 +553,26 @@ async def _stream(
 
 
 async def _pending_of(context: AppContext, session_id: str) -> dict[str, Any] | None:
-    """从图状态里读「有没有中断在等审批」。没有 checkpointer 时永远返回 None。"""
+    """从图状态里读「是不是停在一个中断上」。没有 checkpointer 时永远返回 None。
+
+    不限定 ``kind == approval``：审批与「缺订单字段」都是中断，前端要靠 ``kind``
+    选哪一种卡片。这里只负责把中断原样抬出去，不替前端做决定。
+    """
     state = await context.agent.graph.aget_state({"configurable": {"thread_id": session_id}})
     for task in getattr(state, "tasks", ()):
         for item in getattr(task, "interrupts", ()):
             value = item.value
-            if not isinstance(value, Mapping) or value.get("kind") != "approval":
+            if not isinstance(value, Mapping) or not value.get("kind"):
                 continue
             return {**value, "approvalId": str(getattr(item, "id", ""))}
     return None
+
+
+def _pending_frame(pending: dict[str, Any]) -> str:
+    """把待处理的中断编码成一帧。审批走 ``approval``，其余走 ``interrupt``。"""
+    if pending.get("kind") == "approval":
+        return approval_event(pending)
+    return interrupt_event(pending)
 
 
 def _no_answer() -> str:
@@ -375,22 +587,53 @@ def _crashed() -> str:
     )
 
 
-def _frame(event: Mapping[str, Any]) -> str | tuple[str] | None:
-    """把 langgraph 事件翻译成一帧 SSE（或一个 tool 计数标记）。"""
+def _frame(event: Mapping[str, Any]) -> _Frames | None:
+    """把 langgraph 事件翻译成若干帧 SSE。
+
+    返回一批而不是一帧：一次 ``on_tool_start`` 要同时发 ``tool_args`` 和
+    ``tool_start``。两个事件分开是有用的——``tool_args`` 告诉前端「参数已成形、
+    原地更新这张卡片」，``tool_start`` 告诉它「开始执行」（这时才转圈）。
+    """
     kind = event["event"]
     if kind == "on_chat_model_start":
         # 一轮里模型会被调用多次（工具前后各一次）：调用方据此清空 buffer，
         # 否则把「我准备调工具」的碎话也拼进最终答案里。
-        return "reset"
+        return _Frames(("reset",))
     if kind == "on_chat_model_stream":
-        return f"token:{_chunk_text(event)}"
+        return _Frames((f"token:{_chunk_text(event)}",))
     if kind == "on_tool_start":
-        return (tool_start_event(event.get("name", ""), event["data"].get("input")),)
+        name = str(event.get("name", ""))
+        tool_id = str(event.get("run_id", ""))
+        arguments = event["data"].get("input")
+        return _Frames(
+            (
+                tool_args_event(tool_id, name, arguments),
+                tool_start_event(name, arguments, tool_id),
+            ),
+            tool_call=True,
+        )
     if kind == "on_tool_end":
-        return tool_end_event(event.get("name", ""), _text_of(event["data"].get("output")))
+        name = str(event.get("name", ""))
+        tool_id = str(event.get("run_id", ""))
+        output = _text_of(event["data"].get("output"))
+        return _Frames(
+            (tool_result_event(name, output, tool_id), tool_end_event(name, output, tool_id))
+        )
     if kind == "on_chain_stream":
-        return _phase_frame(event)
+        frame = _phase_frame(event)
+        return _Frames((frame,)) if frame else None
     return None
+
+
+def _is_substantive(frame: str) -> bool:
+    """这一帧算不算「模型开始干活了」。``reset`` 只是清 buffer，不算。"""
+    return frame != "reset"
+
+
+def _wrote_data(trace: TraceRecorder) -> bool:
+    """本轮是不是已经把数据写进 ERP 了。成功的写工具才计数：
+    失败的写操作没产生副作用，打回重跑是安全的。"""
+    return any(span.ok and is_write_tool(span.name) for span in trace.tools)
 
 
 def _error_type_of(preview: str) -> str | None:

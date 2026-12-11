@@ -34,6 +34,7 @@ __all__ = [
     "ApprovalMiddleware",
     "ApprovalRequest",
     "approval_request",
+    "edited_arguments",
     "is_write_tool",
     "parse_decision",
 ]
@@ -70,6 +71,9 @@ _REASONS: dict[str, str] = {
 class ApprovalDecision(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+    #: 改完参数再执行。现场最常见的诉求是「金额不对，改一下再下」——
+    #: 只给 approve/reject 时，用户只能拒绝并重说一遍，模型往往又会编一个新的值。
+    EDIT = "edit"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +124,20 @@ def parse_decision(value: Any) -> ApprovalDecision:
     text = str(value).strip().lower()
     if text in {"approve", "approved", "yes", "ok", "同意", "批准", "确认"}:
         return ApprovalDecision.APPROVE
+    if text in {"edit", "modify", "amend", "改成", "修改"}:
+        return ApprovalDecision.EDIT
     return ApprovalDecision.REJECT
+
+
+def edited_arguments(value: Any) -> dict[str, Any] | None:
+    """取 ``edit`` 带过来的新参数。没给、不是 mapping、或空字典都返回 None——
+    空字典不是「全部清空」，是「忘了传」；当成拒绝处理比执行一个空参数安全。"""
+    if not isinstance(value, Mapping):
+        return None
+    raw = value.get("arguments", value.get("args"))
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    return dict(raw)
 
 
 class ApprovalMiddleware(AgentMiddleware):
@@ -132,20 +149,33 @@ class ApprovalMiddleware(AgentMiddleware):
         if pending is None:
             return await handler(request)
 
-        decision = parse_decision(interrupt(pending.payload()))
+        raw = interrupt(pending.payload())
+        decision = parse_decision(raw)
         if decision is ApprovalDecision.APPROVE:
             logger.info("审批通过：%s", pending.tool)
             return await handler(request)
+        if decision is ApprovalDecision.EDIT:
+            arguments = edited_arguments(raw)
+            if arguments is None:
+                logger.warning("审批结果是 edit 但没带新参数，按拒绝处理：%s", pending.tool)
+                return _denied(tool_call, pending, "编辑时没有提供新参数")
+            logger.info("审批修改后执行：%s -> %s", pending.tool, arguments)
+            # override 而不是就地改：请求是不可变的，就地改会让「人批的参数」和
+            # 「实际执行的参数」变成同一个对象，出事时查不出差异。
+            return await handler(request.override(tool_call={**tool_call, "args": arguments}))
 
         logger.info("审批被拒：%s", pending.tool)
         return _denied(tool_call, pending)
 
 
-def _denied(tool_call: Mapping[str, Any], pending: ApprovalRequest) -> ToolMessage:
+def _denied(
+    tool_call: Mapping[str, Any], pending: ApprovalRequest, why: str = ""
+) -> ToolMessage:
     """拒绝也要给模型一个结构化回复：它得能向用户解释，而不是无话可说。"""
+    reason = f"用户拒绝了「{pending.reason}」" + (f"（{why}）" if why else "")
     result = ToolResult.failure(
         BusinessError(
-            f"用户拒绝了「{pending.reason}」",
+            reason,
             hint="不要重试同一个操作；告诉用户操作已取消，并说明想继续可以怎么改。",
         )
     )

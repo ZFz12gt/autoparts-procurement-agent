@@ -21,7 +21,9 @@ from pydantic import BaseModel, Field
 
 from ...shared.envelope import ToolResult, serialize
 from ...shared.errors import ParamError
-from ..charts import chart_tool
+from ..artifacts import ArtifactStore
+from ..charts import ChartRunner, chart_tool
+from .order_info import order_info_tool
 
 __all__ = ["FieldSpec", "build_form", "form_tool", "interaction_tools", "parse_fields"]
 
@@ -102,13 +104,27 @@ def build_form(reason: str, fields: Sequence[FieldSpec]) -> dict[str, Any]:
     }
 
 
-def interaction_tools() -> list[BaseTool]:
+def interaction_tools(
+    *,
+    artifacts: ArtifactStore | None = None,
+    png: ChartRunner | None = None,
+) -> list[BaseTool]:
     """本进程自带的交互工具（不走 MCP）。
 
-    它们不碰 ERP，只负责和用户来回：表单、图表。放在 agent 侧而不是 MCP 侧，
-    是因为它们描述的是**界面**要什么，而 MCP 工具描述的是**数据**有什么。
+    它们不碰 ERP，只负责和用户来回：表单、订单补字段、图表。放在 agent 侧而不是
+    MCP 侧，是因为它们描述的是**界面**要什么，而 MCP 工具描述的是**数据**有什么。
+
+    注意 ``request_order_info`` 会中断（等用户回答才继续），所以它只能挂在有
+    checkpointer 的图上——生产路径与测试路径都满足这一点。
+
+    ``png`` 给了才支持 ``render_chart(format="png")``：出图要 Sandbox 在那里，
+    而这个模块不该知道沙箱是怎么装配的。
     """
-    return [form_tool(), chart_tool()]
+    return [
+        form_tool(),
+        order_info_tool(),
+        chart_tool(artifacts=artifacts, png=png),
+    ]
 
 
 class FieldInput(BaseModel):

@@ -4,8 +4,9 @@
 start → tool_start → tool_end → token… → done。前端就是靠这个顺序画卡片和逐字输出的，
 顺序错了界面会错乱，但 HTTP 状态码仍然是 200，所以只能在这里测。
 
-phase 事件和业务事件是两条独立的流：进度条读 phase，聊天区读 token/tool_*。
-所以断言时把 phase 滤掉再比顺序——否则每加一个阶段，这些用例全都要改。
+phase 事件、thinking 与 tool_* 的镜像事件是几条独立的流：进度条读 phase，
+动画读 thinking，聊天区读 token/tool_start/tool_end。所以 ``names()`` 只留下
+「聊天区主干」，其余的单独断言——否则每加一种镜像事件，这些用例全都要改。
 """
 
 from __future__ import annotations
@@ -57,9 +58,13 @@ async def read_events(response: httpx.Response) -> list[tuple[str, dict[str, Any
     return events
 
 
+#: 不参与「聊天区主干顺序」断言的事件：它们是镜像流，各自有专门的用例。
+_SIDE_CHANNELS = frozenset({"phase", "thinking", "tool_args", "tool_result"})
+
+
 def names(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
-    """业务事件名（不含 phase）。"""
-    return [name for name, _ in events if name != "phase"]
+    """聊天区主干事件名（不含 phase / thinking / tool_args / tool_result）。"""
+    return [name for name, _ in events if name not in _SIDE_CHANNELS]
 
 
 def phases(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
@@ -87,19 +92,72 @@ async def test_stream_order_covers_the_whole_turn(mcp_server: FastMCP) -> None:
             assert response.headers["content-type"].startswith("text/event-stream")
             events = await read_events(response)
 
-    assert names(events) == ["start", "tool_start", "tool_end", "token", "token", "done"]
+    # 库存类提问命中任务类型关键词 → 会走一次评审，所以主干里多一帧 review
+    assert names(events) == [
+        "start",
+        "tool_start",
+        "tool_end",
+        "token",
+        "token",
+        "review",
+        "done",
+    ]
     tool_start = next(data for name, data in events if name == "tool_start")
-    assert tool_start == {"name": "inventory_warning", "arguments": {}}
+    # id 必须带：同名工具一轮里会被调多次，只靠 name 配对会让卡片互相覆盖
+    assert tool_start["id"]
+    assert tool_start["name"] == "inventory_warning"
+    assert tool_start["arguments"] == {}
 
 
-async def test_phases_follow_the_four_stage_order(mcp_server: FastMCP) -> None:
-    """单一查询不评审：planning → executing → result。"""
+async def test_thinking_wraps_the_first_real_frame(mcp_server: FastMCP) -> None:
+    """thinking start/end 必须成对，而且 end 在第一个实质帧之前。"""
     async with chat_client(mcp_server, talking_model()) as client:
         async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
             events = await read_events(response)
 
-    assert phases(events) == ["planning", "executing", "result"]
+    states = [data["state"] for name, data in events if name == "thinking"]
+    assert states == ["start", "end"]
+    started = next(i for i, (name, _) in enumerate(events) if name == "thinking")
+    ended = [
+        index
+        for index, (name, data) in enumerate(events)
+        if name == "thinking" and data["state"] == "end"
+    ]
+    assert started < ended[0]
+
+
+async def test_tool_events_carry_preview_and_args(mcp_server: FastMCP) -> None:
+    """tool_args 在 tool_start 之前，tool_result 在 tool_end 之前，三者的 id 一致。"""
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    order = [name for name, _ in events if name.startswith("tool_")]
+    assert order == ["tool_args", "tool_start", "tool_result", "tool_end"]
+    by_name = {name: data for name, data in events if name.startswith("tool_")}
+    ids = {data["id"] for data in by_name.values()}
+    assert len(ids) == 1 and next(iter(ids))  # 同一次调用只有一个 id
+    assert '"total":3' in str(by_name["tool_result"]["content"])
+
+
+async def test_phases_follow_the_four_stage_order(mcp_server: FastMCP) -> None:
+    """库存类提问命中任务类型关键词 → 要评审：planning → executing → reviewing → result。"""
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            events = await read_events(response)
+
+    assert phases(events) == ["planning", "executing", "reviewing", "result"]
     assert all(data["label"] for name, data in events if name == "phase")
+
+
+async def test_greeting_skips_the_review_stage(mcp_server: FastMCP) -> None:
+    """寒暄没有可验收的事实：不评审，也不走 reviewing。"""
+    model = ScriptedChatModel(responses=[AIMessage(content="你好，需要查什么？")])
+    async with chat_client(mcp_server, model) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "你好"}) as response:
+            events = await read_events(response)
+
+    assert phases(events) == ["planning", "executing", "result"]
 
 
 async def test_tokens_add_up_to_the_answer(mcp_server: FastMCP) -> None:
@@ -162,6 +220,23 @@ async def test_unknown_session_is_rejected_before_streaming(mcp_server: FastMCP)
         )
 
     assert response.status_code == 409  # business → 409（状态冲突），不是参数错
+    assert response.json()["error"]["error_type"] == "business"
+
+
+async def test_other_users_session_is_forbidden(mcp_server: FastMCP) -> None:
+    """知道 sessionId 不等于有权限：别人的会话要 403，不是 409（重试也无效）。"""
+    store = InMemoryConversationStore()
+    async with chat_client(mcp_server, talking_model(), store=store) as client:
+        async with client.stream(
+            "POST", "/api/chat", json={"message": "查低库存", "user_id": "u1"}
+        ) as first:
+            session_id = (await read_events(first))[0][1]["sessionId"]
+        response = await client.post(
+            "/api/chat",
+            json={"message": "继续", "session_id": session_id, "user_id": "u2"},
+        )
+
+    assert response.status_code == 403
     assert response.json()["error"]["error_type"] == "business"
 
 
@@ -267,8 +342,59 @@ async def test_degraded_app_still_answers_without_tools(
             async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
                 events = await read_events(response)
 
-    assert names(events) == ["start", "token", "token", "done"]
+    main = names(events)
+    assert main[0] == "start"
+    assert main[-1] == "done"
+    # 没工具时正确行为是「告诉用户查不了」而不是报错；可能被评审打回重写几次，
+    # 所以只断言首尾与最终答案，不锁死中间帧数。
+    assert not any(name == "error" for name in main)
+    done = events[-1][1]
+    assert "查不了库存" in done["answer"]
 
 
 def _text(message: BaseMessage) -> str:
     return message.content if isinstance(message.content, str) else str(message.content)
+
+
+async def test_order_info_frame_then_resume(mcp_server: FastMCP) -> None:
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "request_order_info",
+                        "args": {"intent": "create"},
+                        "id": "call-info",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="订单信息已补齐：零件 1，10 件，单价 25.50。"),
+        ]
+    )
+    async with chat_client(mcp_server, model) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "给零件 1 下个单"}) as first:
+            events = await read_events(first)
+            session_id = events[0][1]["sessionId"]
+
+        pending = [data for name, data in events if name in {"interrupt", "approval"}]
+        assert len(pending) == 1, names(events)
+        frame = pending[0]
+        assert frame["kind"] == "order_info"
+        assert frame["missingFields"] == ["lines"]
+        assert frame["approvalId"]
+
+        async with client.stream(
+            "POST",
+            "/api/chat/resume",
+            json={
+                "session_id": session_id,
+                "approval_id": frame["approvalId"],
+                "data": {"lines": [{"part_id": 1, "quantity": 10, "unit_price": 25.5}]},
+            },
+        ) as resumed:
+            after = await read_events(resumed)
+
+    assert names(after)[-1] == "done"
+    assert "10 件" in after[-1][1]["answer"]
