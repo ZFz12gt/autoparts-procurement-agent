@@ -56,7 +56,10 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 # SSE 测试里刻意保留嵌套 async with：合并成一行之后既超行宽，也看不清
 # 「连上应用 → 发起流式请求」这两层生命周期的边界。
 "tests/integration/test_chat_stream.py" = ["SIM117"]
-"tests/**" = ["S101", "S104", "S105", "S106"]  # 测试里必然有假密钥与假监听地址
+# 真容器验收就要调 docker CLI：命令与参数都是写死的常量
+"tests/integration/test_sandbox_docker.py" = ["S603", "S607"]
+# 测试里必然有假密钥/假监听地址，也会在 async 用例里同步造文件（替身不需要真异步）
+"tests/**" = ["S101", "S104", "S105", "S106", "ASYNC240"]
 "tasks.py" = ["S603", "S607"]  # 开发任务脚本需要调用本地工具
 # 技能脚本天生要抓网页：scheme 由脚本自己的 guard() 卡住（只放 http/https + 公网）
 "skills/**" = ["S310"]

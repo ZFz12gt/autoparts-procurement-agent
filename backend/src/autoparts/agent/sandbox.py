@@ -23,7 +23,6 @@ import asyncio
 import re
 import shutil
 import tempfile
-import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -221,11 +220,17 @@ class DockerSandbox:
     def supports_files(self) -> bool:
         return self._collect
 
-    def argv(self, *args: str, name: str | None = None) -> list[str]:
-        # 要取回文件就不能用 --rm：容器退出后文件和它一起消失
-        keep = ["--name", name] if name else ["--rm"]
+    def argv(self, *args: str, output_dir: str | None = None) -> list[str]:
+        """容器启动命令。``output_dir`` 给定时把宿主目录挂到 /output——产物通道。
+
+        为什么用挂载而不是 `docker cp`：容器里的 /tmp 是 tmpfs，**容器一退出内容就没了**，
+        拷都来不及（这条是被真机打脸发现的）。挂载的目录在容器退出后还在，直接读宿主即可，
+        顺带省掉「拷完必须删容器」那套清理逻辑。
+        """
+        mount = ["-v", f"{output_dir}:/output"] if output_dir else []
         return [
-            "docker", "run", *keep, "--interactive",
+            "docker", "run", "--rm", "--interactive",
+            *mount,
             *lockdown_args(network=self._network),
             self._image, "python", "-", *args,
         ]
@@ -251,12 +256,13 @@ class DockerSandbox:
     async def _run_one(
         self, code: str, args: Sequence[str], collect: bool
     ) -> SandboxResult:
-        name = f"autoparts-run-{uuid.uuid4().hex[:10]}" if collect else None
+        """执行一次。``collect`` 时多挂一个宿主目录并读回里面的文件。"""
+        output_dir = tempfile.mkdtemp(prefix="autoparts-out-") if collect else None
         try:
             exit_code, out, err = await self._runner(
-                self.argv(*args, name=name), code, self._timeout
+                self.argv(*args, output_dir=output_dir), code, self._timeout
             )
-            files = await self._collect_files(name, exit_code) if name else ()
+            files = _read_files(Path(output_dir), exit_code) if output_dir else ()
         except TimeoutError as exc:
             raise BusinessError(
                 f"沙箱执行超时（{self._timeout} 秒）",
@@ -265,8 +271,12 @@ class DockerSandbox:
         except FileNotFoundError as exc:
             raise InfrastructureError(
                 "沙箱不可用：本机没有 docker",
-                hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，并说明无法精确计算",
+                hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，"
+                "并说明无法精确计算",
             ) from exc
+        finally:
+            if output_dir:
+                shutil.rmtree(output_dir, ignore_errors=True)
         return SandboxResult(exit_code=exit_code, stdout=out, stderr=err, files=files)
 
     async def health_check(self) -> bool:
@@ -336,7 +346,8 @@ def sandbox_tool(sandbox: CodeRunner, *, artifacts: ArtifactStore | None = None)
 
         只有「心算不可靠」时才用：数据必须来自工具返回，代码里直接写成字面量。
         不能联网、不能 import 系统模块；结果用 print 输出。
-        需要给用户一个文件时，写到 /tmp 下（如 /tmp/result.csv），会被自动收进产物库。
+        需要给用户一个文件时写到 /output 下（如 /output/result.csv），它会被自动收进产物库；
+        /tmp 是一次性草稿，容器退出即丢。
         """
         checked = check_code(code)
         # 池子的容器是复用的，取不了文件：那种情况下 run_python 就只回文本

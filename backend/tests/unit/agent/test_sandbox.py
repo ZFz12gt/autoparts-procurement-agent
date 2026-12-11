@@ -281,51 +281,55 @@ async def test_concurrency_is_capped() -> None:
 # ---------------------------------------------------------------- 产物取回
 
 
-def test_collect_starts_a_named_container() -> None:
-    """要取文件就不能用 --rm：容器一退出，文件和它一起消失。"""
-    sandbox = DockerSandbox(collect=True)
+def test_collect_mounts_a_host_directory(tmp_path: Path) -> None:
+    """容器 /tmp 是 tmpfs：容器一退出内容就没了，拷都来不及（真机打脸发现的）。
 
-    argv = sandbox.argv(name="autoparts-run-abc")
+    所以产物通道是**挂载**：宿主目录挂到 /output，容器退出后直接读宿主。
+    """
+    argv = DockerSandbox(collect=True).argv(output_dir=str(tmp_path))
 
-    assert "--name" in argv
-    assert "--rm" not in argv
-
-
-def test_without_collect_the_container_still_self_destructs() -> None:
-    assert "--rm" in DockerSandbox().argv()
+    assert "-v" in argv
+    assert f"{tmp_path}:/output" in argv
+    assert "--rm" in argv  # 不再需要保活容器，清理逻辑整块消失
 
 
-async def test_files_are_copied_out_then_the_container_is_removed(tmp_path: Path) -> None:
+def test_without_collect_nothing_is_mounted() -> None:
+    assert "-v" not in DockerSandbox().argv()
+
+
+async def test_files_written_to_output_are_read_back(tmp_path: Path) -> None:
     calls: list[list[str]] = []
 
     async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
         calls.append(list(argv))  # type: ignore[arg-type]
-        if list(argv)[1] == "cp":  # type: ignore[index]
-            target = Path(list(argv)[3])  # type: ignore[index]
-            (target / "result.csv").write_bytes("型号,数量\nBP-01,5\n".encode())
-            (target / "chart.png").write_bytes(b"\x89PNG")
+        args = list(argv)  # type: ignore[arg-type]
+        host = Path(_host_side(args))
+        (host / "result.csv").write_bytes("型号,数量\nBP-01,5\n".encode())
+        (host / "chart.png").write_bytes(b"\x89PNG")
         return 0, "ok", ""
 
     result = await DockerSandbox(collect=True, runner=runner).run("print(1)")
 
     assert [item.name for item in result.files] == ["chart.png", "result.csv"]
     assert result.files[1].content.decode() == "型号,数量\nBP-01,5\n"
-    verbs = [call[1] for call in calls if len(call) > 1]
-    assert verbs == ["run", "cp", "rm"]  # 拷完必须删容器
+    # 临时目录用完必须删掉：不删就是每次执行留一个空目录
+    assert not Path(_host_side(calls[0])).exists()
 
 
-async def test_collection_failure_keeps_the_stdout() -> None:
-    """取文件失败不该连「代码跑成功了」这条结论一起毁掉。"""
-
-    async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
-        if list(argv)[1] == "cp":  # type: ignore[index]
-            raise TimeoutError
+async def test_a_run_without_output_files_is_fine() -> None:
+    async def runner(_argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
         return 0, "1024", ""
 
     result = await DockerSandbox(collect=True, runner=runner).run("print(1024)")
 
     assert result.stdout == "1024"
     assert result.files == ()
+
+
+def test_reading_a_missing_directory_yields_nothing(tmp_path: Path) -> None:
+    from autoparts.agent.sandbox import _read_files
+
+    assert _read_files(tmp_path / "gone", exit_code=0) == ()
 
 
 def test_file_reading_respects_the_caps(tmp_path: Path) -> None:
@@ -341,23 +345,27 @@ def test_file_reading_respects_the_caps(tmp_path: Path) -> None:
     assert all(len(item.content) <= MAX_FILE_BYTES for item in files)
 
 
+def _host_side(argv: list[str]) -> str:
+    """从 ``-v <宿主目录>:/output`` 里取出宿主那一侧。
+
+    不能简单 split(":")：Windows 的 ``C:\\path`` 自己就带冒号。
+    """
+    mount = argv[argv.index("-v") + 1]
+    return mount.removesuffix(":/output")
+
+
 async def test_tool_saves_files_into_the_artifact_store() -> None:
     from autoparts.agent.artifacts import InMemoryArtifactStore
 
-    async def runner(_argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+    async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        host = Path(_host_side(list(argv)))  # type: ignore[arg-type]
+        (host / "result.csv").write_bytes(b"a,b\n")
         return 0, "done", ""
 
     store = InMemoryArtifactStore()
     sandbox = DockerSandbox(collect=True, runner=runner)
-    sandbox._collect_files = _fake_collect  # type: ignore[method-assign]
 
     output = await sandbox_tool(sandbox, artifacts=store).ainvoke({"code": "print(1)"})
 
     assert "产物已保存" in output
     assert [item.filename for item in store.list()] == ["result.csv"]
-
-
-async def _fake_collect(_name: str, _exit_code: int) -> tuple:
-    from autoparts.agent.sandbox import SandboxFile
-
-    return (SandboxFile(name="result.csv", content=b"a,b\n"),)
