@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from .config import HarnessConfig, TaskType
+from .rubrics import is_trivial
 
 #: 分类器的输入。只给任务类型名和一句话，不给完整历史：这一步要便宜。
 CLASSIFY_PROMPT = """判断这句采购咨询属于哪一类，只回答一个词：
@@ -64,6 +65,8 @@ class RouteDecision:
     should_review: bool
     matched_keywords: tuple[str, ...] = ()
     reason: str = ""
+    #: 结论来源：rule / model / fallback（模型也判不准）/ explicit（mode 指定）
+    source: str = "rule"
 
 
 def detect_task_type(message: str, config: HarnessConfig) -> tuple[TaskType, tuple[str, ...]]:
@@ -89,6 +92,9 @@ def should_review(task_type: TaskType, message: str, config: HarnessConfig) -> b
         return False
     if policy.mode == "always":
         return True
+    # 寒暄与单一概念定义没有可验收的事实，评审它们只是白花钱
+    if is_trivial(message):
+        return False
     if task_type in _ALWAYS_REVIEWED:
         return True
     return len(message.strip()) >= policy.min_length
@@ -101,7 +107,8 @@ def route(message: str, config: HarnessConfig) -> RouteDecision:
         task_type=task_type,
         should_review=review,
         matched_keywords=hits,
-        reason=_reason(task_type, hits, review, config),
+        reason=_reason(task_type, hits, review, config, message),
+        source="explicit" if config.review.mode != "auto" else "rule",
     )
 
 
@@ -154,17 +161,23 @@ async def route_async(
             should_review=True,
             matched_keywords=(),
             reason="模型也判不准，保守进入评审",
+            source="fallback",
         )
     return RouteDecision(
         task_type=guessed,
         should_review=should_review(guessed, message, config) or guessed in _ALWAYS_REVIEWED,
         matched_keywords=(),
         reason=f"规则未命中，模型判为 {guessed.value}",
+        source="model",
     )
 
 
 def _reason(
-    task_type: TaskType, hits: tuple[str, ...], review: bool, config: HarnessConfig
+    task_type: TaskType,
+    hits: tuple[str, ...],
+    review: bool,
+    config: HarnessConfig,
+    message: str = "",
 ) -> str:
     if config.review.mode == "never":
         return "评审已关闭（review.mode=never）"
@@ -172,5 +185,7 @@ def _reason(
         return "评审强制开启（review.mode=always）"
     where = f"命中 {list(hits)}" if hits else "没有命中关键词"
     if review:
+        if is_trivial(message):
+            return f"{where}，寒暄/概念问题，跳过评审"
         return f"{where}，按规则需要评审"
     return f"{where}，单点查询且问题较短，跳过评审"

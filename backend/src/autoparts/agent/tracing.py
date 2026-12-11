@@ -29,6 +29,7 @@ __all__ = [
     "InMemoryTraceStore",
     "TraceRecorder",
     "TraceStore",
+    "route_stats",
 ]
 
 logger = get_logger(__name__)
@@ -56,6 +57,8 @@ class TraceRecorder:
     phases: list[str] = field(default_factory=list)
     tools: list[ToolSpan] = field(default_factory=list)
     review: dict[str, Any] | None = None
+    #: 这一轮的「要不要评审」是怎么定的（rule / model / fallback / explicit）+ 任务类型
+    route: dict[str, str] | None = None
     attempts: int = 0
     dropped_tools: int = 0
     _running: dict[str, tuple[str, float]] = field(default_factory=dict)
@@ -91,6 +94,9 @@ class TraceRecorder:
             return
         self.tools.append(ToolSpan(name=name, ok=False, error_type=error_type))
 
+    def routed(self, *, source: str, task_type: str, review: bool) -> None:
+        self.route = {"source": source, "taskType": task_type, "review": str(review).lower()}
+
     def reviewed(self, verdict: str, attempt: int, reason: str = "") -> None:
         self.attempts = attempt
         self.review = {"verdict": verdict, "attempt": attempt, "reason": reason[:200]}
@@ -118,9 +124,38 @@ class TraceRecorder:
         }
         if self.review is not None:
             payload["review"] = self.review
+        if self.route is not None:
+            payload["route"] = self.route
         if error:
             payload["error"] = error[:300]
         return payload
+
+
+def route_stats(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """按来源统计路由决策。
+
+    为什么统计来源：混合路由有两个失败模式看起来一样、原因完全不同——
+    「规则没命中，全交给模型判」意味着关键词要补；「模型也判不准」意味着提示词或分类
+    指令要改。只看通过率分不出来，看来源分布一眼就知道。
+    """
+    counts: dict[str, int] = {}
+    reviewed = 0
+    with_route = 0
+    for record in records:
+        route = record.get("route") or {}
+        source = route.get("source")
+        if not source:
+            continue
+        with_route += 1
+        counts[source] = counts.get(source, 0) + 1
+        if route.get("review") == "true":
+            reviewed += 1
+    return {
+        "total": with_route,
+        "bySource": counts,
+        "reviewRate": (reviewed / with_route) if with_route else 0.0,
+        "ruleHitRate": (counts.get("rule", 0) / with_route) if with_route else 0.0,
+    }
 
 
 class TraceStore(Protocol):

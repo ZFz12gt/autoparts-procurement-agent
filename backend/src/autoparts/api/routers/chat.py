@@ -151,6 +151,11 @@ async def _turn(
     messages: list[Any] = [*history, HumanMessage(message)]
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=message)
+    trace.routed(
+        source=decision.source,
+        task_type=decision.task_type.value,
+        review=decision.should_review,
+    )
     attempt = 0
 
     try:
@@ -189,7 +194,10 @@ async def _turn(
                 trace.phase("reviewing")
 
             outcome = await reviewer.evaluate(
-                question=message, answer=turn.answer, task_type=decision.task_type
+                question=message,
+                answer=turn.answer,
+                task_type=decision.task_type,
+                tool_names=[span.name for span in trace.tools],
             )
             trace.reviewed(outcome.verdict.value, attempt, outcome.reason)
             yield review_event(outcome.verdict.value, outcome.reason, attempt)

@@ -21,6 +21,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -30,6 +31,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from ...shared.errors import AppError
 from ...shared.log import get_logger
 from .config import HarnessConfig, TaskType
+from .rubrics import compose_rubric, detect_checks
 
 __all__ = ["ReviewGate", "ReviewOutcome", "Verdict"]
 
@@ -102,6 +104,7 @@ class ReviewGate:
         question: str,
         answer: str,
         task_type: TaskType = TaskType.DEFAULT,
+        tool_names: Sequence[str] = (),
     ) -> ReviewOutcome:
         policy = self._config.review
         if policy.mode == "never":
@@ -114,7 +117,10 @@ class ReviewGate:
         if policy.strategy == "rules" or self._grader is None:
             return ReviewOutcome(Verdict.PASS, "本地规则未发现问题", by="rules")
 
-        return await self._ask_model(question, answer, self._config.rubric_for(task_type))
+        # 评审标准按「底线 + 任务模板 + 本次勾选项」临时拼：勾选项取决于这轮实际调了什么工具，
+        # 固定 rubric 要么漏判（没要求出处）要么误判（要求了不存在的产物说明）。
+        rubric = compose_rubric(task_type, self._config, checks=detect_checks(question, tool_names))
+        return await self._ask_model(question, answer, rubric)
 
     async def _ask_model(self, question: str, answer: str, rubric: str) -> ReviewOutcome:
         if self._grader is None:  # pragma: no cover - 由 evaluate 保证

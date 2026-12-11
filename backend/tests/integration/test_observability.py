@@ -15,7 +15,7 @@ import httpx
 from fastmcp import FastMCP
 from langchain_core.messages import AIMessage
 
-from autoparts.agent.tracing import MAX_TOOL_SPANS, TraceRecorder
+from autoparts.agent.tracing import MAX_TOOL_SPANS, TraceRecorder, route_stats
 from autoparts.api.app import create_app
 from autoparts.api.session import InMemoryConversationStore
 from fakes import ScriptedChatModel
@@ -192,3 +192,41 @@ def test_api_waits_for_a_listening_mcp() -> None:
 
     assert "condition: service_healthy" in text
     assert "condition: service_started" not in text
+
+
+def test_route_source_is_recorded_in_the_trace() -> None:
+    """混合路由的两个失败模式看起来一样、原因完全不同：
+    「规则没命中」是关键词要补，「模型也判不准」是分类指令要改。"""
+    trace = TraceRecorder(session_id="s1", question="这玩意儿还能用多久")
+    trace.routed(source="fallback", task_type="default", review=True)
+
+    payload = trace.finish(status="done")
+
+    assert payload["route"]["source"] == "fallback"
+    assert payload["route"]["review"] == "true"
+
+
+def test_route_stats_tell_the_two_failure_modes_apart() -> None:
+    records = [
+        {"route": {"source": "rule", "review": "false"}},
+        {"route": {"source": "rule", "review": "true"}},
+        {"route": {"source": "model", "review": "true"}},
+        {"route": {"source": "fallback", "review": "true"}},
+        {"status": "done"},  # 没有 route 的旧记录不该影响统计
+    ]
+
+    stats = route_stats(records)
+
+    assert stats["total"] == 4
+    assert stats["bySource"] == {"rule": 2, "model": 1, "fallback": 1}
+    assert stats["ruleHitRate"] == 0.5
+    assert stats["reviewRate"] == 0.75
+
+
+def test_route_stats_of_an_empty_set() -> None:
+    assert route_stats([]) == {
+        "total": 0,
+        "bySource": {},
+        "reviewRate": 0.0,
+        "ruleHitRate": 0.0,
+    }

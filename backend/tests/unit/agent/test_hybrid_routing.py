@@ -123,3 +123,35 @@ def test_explicit_modes_ignore_the_classifier(mode: str) -> None:
     )
 
     assert calls == []  # 「永远评审 / 不评审」是明确指令，问模型没有意义
+
+
+# ---------------------------------------------------------------- trivial 放行与来源标记
+
+
+def test_greeting_is_not_reviewed_even_when_long_enough() -> None:
+    """寒暄没有可验收的事实，评审它只是白花一次模型调用。"""
+    decision = route("你好，我是采购部的老张，很高兴认识你", config())
+
+    assert decision.should_review is False
+
+
+def test_source_marks_where_the_decision_came_from() -> None:
+    assert route("帮我下个采购单", config()).source == "rule"
+    assert route("帮我下个采购单", config(mode="always")).source == "explicit"
+
+
+def test_model_source_is_recorded_when_the_classifier_decides() -> None:
+    decision = asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(strategy="hybrid"), answering("analysis"))
+    )
+
+    assert decision.source == "model"
+
+
+def test_uncertain_classifier_marks_fallback() -> None:
+    decision = asyncio.run(
+        route_async(LONG_AMBIGUOUS, config(strategy="hybrid"), answering("不确定"))
+    )
+
+    assert decision.source == "fallback"
+    assert decision.should_review is True
