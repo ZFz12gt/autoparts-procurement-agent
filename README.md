@@ -22,7 +22,7 @@
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only` 容器里算数，不降级到宿主执行 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
 | 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) |
-| 业务评测集 | 7 个采购场景，`python -m evals.business.run` 出报告；见 [backend/evals/business/README.md](backend/evals/business/README.md) |
+| 评测 | 业务 18 条 + 边界 18 条、记忆召回、技能渐进披露、trace 汇总四套；见 [backend/evals/README.md](backend/evals/README.md) |
 
 ## 架构
 

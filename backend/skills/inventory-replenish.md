@@ -1,6 +1,6 @@
 ---
 name: inventory-replenish
-description: 库存补货的判断与下单流程（用户问「要补什么 / 补多少」时用）
+description: 低库存补货的执行（哪几件要补、补多少、锁库存并走下单审批）
 ---
 
 # 库存补货流程

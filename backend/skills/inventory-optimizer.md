@@ -1,6 +1,6 @@
 ---
 name: inventory-optimizer
-description: 安全库存与补货量计算（用户问「安全库存该定多少 / 补多少合适」时用）
+description: 安全库存与补货参数的设定（只算不买：缺料率、服务水平、补货量公式）
 ---
 
 # 安全库存与补货量
