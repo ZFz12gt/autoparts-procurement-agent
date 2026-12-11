@@ -361,3 +361,36 @@ async def test_app_error_after_approval_keeps_its_type(mcp_server: FastMCP) -> N
     assert last(frames)[0] == "error"
     assert last(frames)[1]["errorType"] == "business"
     assert last(frames)[1]["hint"] == "明天再试"
+
+
+async def test_state_endpoint_reports_a_pending_approval(mcp_server: FastMCP) -> None:
+    """刷新页面后前端要能恢复「有一张审批卡在等我」——SSE 流早就断了。"""
+    model = ordering_model("订单已创建，等待审核。")
+
+    async with api(mcp_server, model) as (client, _store):
+        response = await client.post("/api/chat", json={"message": "给 1 号零部件下 5 件"})
+        events = await read_events(response)
+        session_id = events[0][1]["sessionId"]
+        await response.aclose()
+
+        state = (await client.get(f"/api/chat/{session_id}/state")).json()
+
+    assert state["interrupted"] is True
+    assert state["pending"]["kind"] == "approval"
+
+
+async def test_state_endpoint_of_a_clean_session(mcp_server: FastMCP) -> None:
+    async with api(mcp_server, ordering_model("ok")) as (client, _store):
+        created = await client.post("/api/sessions")
+        session_id = created.json()["id"]
+
+        state = (await client.get(f"/api/chat/{session_id}/state")).json()
+
+    assert state == {"sessionId": session_id, "interrupted": False, "pending": None}
+
+
+async def test_state_endpoint_of_an_unknown_session(mcp_server: FastMCP) -> None:
+    async with api(mcp_server, ordering_model("ok")) as (client, _store):
+        response = await client.get("/api/chat/nope/state")
+
+    assert response.status_code == 409  # 业务错误

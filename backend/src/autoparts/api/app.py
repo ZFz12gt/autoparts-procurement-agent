@@ -260,6 +260,7 @@ def create_app(
                     harness,
                     warm_memory=warm_memory_from_tool(_find(tools, "inventory_warning")),
                     memory=memory,
+                    sandbox=sandbox,
                 ),
                 checkpointer=mongo.checkpointer if mongo else InMemorySaver(),
             )

@@ -269,6 +269,16 @@ class DockerSandbox:
             ) from exc
         return SandboxResult(exit_code=exit_code, stdout=out, stderr=err, files=files)
 
+    async def health_check(self) -> bool:
+        """一次性容器没有「常驻」的东西可探，能探的只有 daemon 还活着。"""
+        try:
+            code, _, _ = await self._runner(
+                ["docker", "version", "--format", "{{.Server.Version}}"], "", self._timeout
+            )
+        except (FileNotFoundError, TimeoutError, OSError):
+            return False
+        return code == 0
+
     async def _collect_files(
         self, name: str, exit_code: int
     ) -> tuple[SandboxFile, ...]:

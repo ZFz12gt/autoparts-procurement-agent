@@ -104,6 +104,21 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
     )
 
 
+@router.get("/chat/{session_id}/state")
+async def turn_state(session_id: str, context: AppContextDep) -> dict[str, Any]:
+    """这一轮是不是停在等审批。
+
+    前端刷新页面后要能恢复「有一张审批卡在等我」的状态：只靠内存里的 SSE 流做不到，
+    流已经断了。所以给一个显式的查询口，返回中断详情（没有就 null）。
+    """
+    if await context.store.aget(session_id) is None:
+        raise BusinessError(
+            f"会话 {session_id} 不存在", hint="会话可能已过期；从历史列表重新打开"
+        )
+    pending = await _pending_of(context, session_id)
+    return {"sessionId": session_id, "interrupted": pending is not None, "pending": pending}
+
+
 @router.post("/chat/approval")
 async def approval(payload: ApprovalVote, context: AppContextDep) -> StreamingResponse:
     """批准/拒绝后继续同一回合。校验 approvalId，防止重复提交或旧页面误批。"""

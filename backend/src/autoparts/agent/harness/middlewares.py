@@ -37,6 +37,7 @@ from .limits import CallLimitMiddleware, CallLimits
 from .memory_update import MemoryUpdateMiddleware
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
+from .sandbox_health import HealthProbe, SandboxHealthMiddleware
 from .tool_errors import ToolErrorMiddleware
 
 __all__ = [
@@ -163,6 +164,7 @@ def build_middlewares(
     approval: bool = True,
     limits: CallLimits | None = None,
     breaker: bool = True,
+    sandbox: HealthProbe | None = None,
 ) -> list[AgentMiddleware]:
     """装配中间件。**顺序即执行顺序**：
 
@@ -177,6 +179,9 @@ def build_middlewares(
     middlewares: list[AgentMiddleware] = [
         ContextInjectionMiddleware(config, today=today),
     ]
+    if sandbox is not None:
+        # 探活放最前：后面的钩子都假设「沙箱能用」，先确认这句话还成立
+        middlewares.append(SandboxHealthMiddleware(sandbox))
     if memory is not None:
         middlewares.append(MemoryRecallMiddleware(memory))
     if warm_memory is not None:

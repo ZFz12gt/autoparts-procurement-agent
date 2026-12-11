@@ -119,6 +119,27 @@ class SandboxPool:
             except OSError as exc:
                 logger.warning("预热沙箱容器失败：%s", exc)
 
+    async def health_check(self) -> int:
+        """探活每个容器，坏的销毁。返回销毁了几个。
+
+        docker daemon 卡住时，容器看起来还在（`ps` 有它），但 `exec` 会一直超时。
+        与其等用户撞上，不如每 30 秒自己探一次——探活成本是一次 `exec true`。
+        """
+        broken = 0
+        for container in list(self._containers):
+            try:
+                code, _, _ = await self._runner(
+                    ["docker", "exec", container.name, "true"], "", self._timeout
+                )
+            except (FileNotFoundError, TimeoutError, OSError) as exc:
+                await self._reap(container, f"探活失败：{exc}")
+                broken += 1
+                continue
+            if code != 0:
+                await self._reap(container, f"探活退出码 {code}")
+                broken += 1
+        return broken
+
     async def close(self) -> None:
         """销毁全部容器。进程退出、容器重启前调用。"""
         self._closed = True
