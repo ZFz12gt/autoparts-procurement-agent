@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
-from autoparts.agent.charts import MAX_POINTS, ChartSpec, build_chart, chart_tool
-from autoparts.shared.errors import ParamError
+from autoparts.agent.artifacts import InMemoryArtifactStore
+from autoparts.agent.charts import (
+    MAX_POINTS,
+    PNG_SCRIPT,
+    ChartSpec,
+    build_chart,
+    chart_tool,
+)
+from autoparts.agent.sandbox import SandboxFile, SandboxResult
+from autoparts.shared.errors import BusinessError, ParamError
 
 
 def spec(**overrides: object) -> ChartSpec:
@@ -20,7 +29,8 @@ def spec(**overrides: object) -> ChartSpec:
 
 
 def tool_payload(**kwargs: object) -> dict[str, object]:
-    return json.loads(chart_tool().invoke(kwargs))
+    # 工具是异步的（出 PNG 要在沙箱里 await），所以测试也走 ainvoke
+    return json.loads(asyncio.run(chart_tool().ainvoke(kwargs)))
 
 
 def test_builds_a_bar_chart() -> None:
@@ -103,3 +113,97 @@ def test_tool_returns_an_envelope() -> None:
     assert payload["ok"] is True
     assert payload["data"]["chartType"] == "hbar"
     assert payload["data"]["unit"] == "元"
+
+
+#: 一段「能跑」的最小 PNG：只验证字节出了容器，不验证画得好不好（那是 matplotlib 的事）。
+_PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+
+def png_tool(
+    store: InMemoryArtifactStore, result: SandboxResult
+) -> tuple[object, list[tuple[str, str]]]:
+    """把沙箱换成固定返回值：测出图这条链路的接线，不碰 docker。"""
+    seen: list[tuple[str, str]] = []
+
+    async def runner(script: str, data: str) -> SandboxResult:
+        seen.append((script, data))
+        return result
+
+    return chart_tool(artifacts=store, png=runner), seen
+
+
+def png_request(**overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "chart_type": "bar",
+        "title": "采购额",
+        "points": [{"label": "已审核", "value": 1}],
+        "format": "png",
+    }
+    return {**base, **overrides}
+
+
+def test_png_writes_an_artifact_and_keeps_the_chart_payload() -> None:
+    store = InMemoryArtifactStore()
+    tool, _ = png_tool(
+        store, SandboxResult(0, "chart.png", "", (SandboxFile("chart.png", _PNG),))
+    )
+
+    payload = json.loads(asyncio.run(tool.ainvoke(png_request())))  # type: ignore[attr-defined]
+    data = payload["data"]
+
+    # 出了图片也不能把前端画图要的字段丢掉：同一份数据既要能画，又要能下载
+    assert data["chartType"] == "bar"
+    assert data["points"] == [{"label": "已审核", "value": 1.0}]
+    assert data["format"] == "png"
+    assert data["image"]["mediaType"] == "image/png"
+    assert data["image"]["size"] == len(_PNG)
+    assert store.get(data["image"]["id"]).content == _PNG
+
+
+def test_png_passes_data_as_json_not_as_code() -> None:
+    """标签里带引号也不能被拼进脚本——那是注入点。"""
+    store = InMemoryArtifactStore()
+    tool, seen = png_tool(
+        store, SandboxResult(0, "chart.png", "", (SandboxFile("chart.png", _PNG),))
+    )
+    hostile = 'a" ; import os; os.system("x") #'
+
+    asyncio.run(
+        tool.ainvoke(  # type: ignore[attr-defined]
+            png_request(title=hostile, points=[{"label": hostile, "value": 1}])
+        )
+    )
+
+    script, data = seen[0]
+    assert script is PNG_SCRIPT
+    assert hostile not in script
+    assert json.loads(data)["points"][0]["label"] == hostile
+
+
+def test_png_without_a_sandbox_fails_loudly() -> None:
+    """静默降级成 json 更糟：模型以为出了图，用户只看到一张表。"""
+    tool = chart_tool()  # 没给 png，等于服务端没开沙箱
+
+    with pytest.raises(BusinessError):
+        asyncio.run(tool.ainvoke(png_request()))
+
+
+def test_png_reports_a_failed_sandbox_with_the_stderr() -> None:
+    store = InMemoryArtifactStore()
+    tool, _ = png_tool(store, SandboxResult(1, "", "ModuleNotFoundError: matplotlib"))
+
+    with pytest.raises(BusinessError) as caught:
+        asyncio.run(tool.ainvoke(png_request()))  # type: ignore[attr-defined]
+
+    assert "matplotlib" in str(caught.value)
+
+
+def test_png_without_the_expected_file_says_what_to_check() -> None:
+    """脚本“成功”了却没产出文件，是最容易被当成成功的一种失败。"""
+    store = InMemoryArtifactStore()
+    tool, _ = png_tool(store, SandboxResult(0, "ok", ""))
+
+    with pytest.raises(BusinessError) as caught:
+        asyncio.run(tool.ainvoke(png_request()))  # type: ignore[attr-defined]
+
+    assert "sandbox.Dockerfile" in caught.value.hint

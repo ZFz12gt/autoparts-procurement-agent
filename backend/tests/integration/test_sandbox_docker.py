@@ -243,7 +243,7 @@ async def test_the_mounted_directory_is_read_only(tmp_path: Path) -> None:
 
 async def test_a_skill_script_can_read_its_data_file(tmp_path: Path) -> None:
     """整条技能链路：run_skill → SkillRun.home → 只读挂到 /skill → 脚本读数据文件。"""
-    from autoparts.agent.skills import load_skills, skill_tools
+    from autoparts.agent.skills import SkillResult, SkillRun, load_skills, skill_tools
 
     skill = tmp_path / "csv-summary"
     skill.mkdir()
@@ -262,10 +262,10 @@ async def test_a_skill_script_can_read_its_data_file(tmp_path: Path) -> None:
     )
     box = _sandbox()
 
-    async def runner(run: object) -> tuple[int, str]:
-        mount = (run.home, "/skill") if run.home else None  # type: ignore[attr-defined]
-        result = await box.run(run.script, mount=mount)  # type: ignore[attr-defined]
-        return result.exit_code, result.stdout
+    async def runner(run: SkillRun) -> SkillResult:
+        mount = (run.home, "/skill") if run.home else None
+        result = await box.run(run.script, mount=mount)
+        return SkillResult(result.exit_code, result.stdout)
 
     tools = {item.name: item for item in skill_tools(load_skills(tmp_path), runner=runner)}
 

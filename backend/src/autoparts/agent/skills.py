@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import fnmatch
+import mimetypes
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -27,6 +29,8 @@ from langchain_core.tools import BaseTool, tool
 from ..shared.envelope import ToolResult, serialize
 from ..shared.errors import BusinessError, ParamError
 from ..shared.log import get_logger
+from .artifacts import ArtifactStore
+from .sandbox import SandboxFile
 
 __all__ = [
     "FETCH_TOOL",
@@ -35,6 +39,7 @@ __all__ = [
     "READ_TOOL",
     "RUN_TOOL",
     "Skill",
+    "SkillResult",
     "SkillRun",
     "index_prompt",
     "load_skills",
@@ -73,6 +78,24 @@ class SkillRun:
     #: 技能目录。给了就以**只读**方式挂到容器 ``/skill``，脚本能读自己的数据文件
     #: （``open('/skill/template.csv')``），但写不回去——根文件系统仍然只读。
     home: Path | None = None
+    #: 产物文件名模式（如 ``*.png``）。非空时容器会多挂一个可写的 ``/output``，
+    #: 执行完把匹配的文件收回来——不写进这里的话，产物随容器退出一起没了。
+    artifacts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SkillResult:
+    """一次技能执行的结果。
+
+    为什么不是一个 ``(退出码, 输出)`` 二元组：产物是第三个东西，而它和输出的区别不是
+    长度而是**去向**——输出给模型看，产物给用户下载。折成一个字符串就等于丢掉了
+    「这是文件」这个事实，之后任何环节都再也拼不回来。
+    """
+
+    exit_code: int
+    output: str
+    #: 从 ``/output`` 收回来、且匹配 ``SkillRun.artifacts`` 的文件
+    files: tuple[SandboxFile, ...] = ()
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -96,12 +119,17 @@ class Skill:
         return f"- {self.name}：{self.description}（需要时用 {READ_TOOL} 取正文）"
 
     def summary(self) -> dict[str, Any]:
-        return {
+        declared = (self.runtime or {}).get("artifacts") or ()
+        entry: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "resources": list(self.resources),
             "runnable": self.runtime is not None,
         }
+        if declared:
+            # 让模型提前知道「跑这个能拿到文件」，否则它会只把输出转述给用户
+            entry["artifacts"] = [str(item) for item in declared]
+        return entry
 
 
 def load_skills(directory: Path) -> tuple[Skill, ...]:
@@ -206,12 +234,14 @@ def index_prompt(skills: tuple[Skill, ...]) -> str:
 def skill_tools(
     skills: tuple[Skill, ...],
     *,
-    runner: Callable[[SkillRun], Awaitable[tuple[int, str]]] | None = None,
+    runner: Callable[[SkillRun], Awaitable[SkillResult]] | None = None,
+    store: ArtifactStore | None = None,
 ) -> list[BaseTool]:
     """造技能工具。技能表在装配时固定，运行期不再读盘。
 
-    ``runner`` 是沙箱执行入口（命令 → (退出码, 输出)）。没给就不注册 ``run_skill``：
+    ``runner`` 是沙箱执行入口（SkillRun → SkillResult）。没给就不注册 ``run_skill``：
     在宿主上直接跑技能脚本等于把 shell 交给模型，宁可少一个工具。
+    ``store`` 给了才收技能产物；没给时产物直接丢弃，而不是假装成功。
     """
     catalogue = {skill.name: skill for skill in skills}
 
@@ -270,7 +300,7 @@ def skill_tools(
 
     tools: list[BaseTool] = [list_skills, read_skill, read_skill_resource]
     if runner is not None:
-        tools.append(_run_tool(catalogue, runner))
+        tools.append(_run_tool(catalogue, runner, store))
     return tools
 
 
@@ -283,7 +313,9 @@ def _need(catalogue: dict[str, Skill], name: str) -> Skill:
 
 
 def _run_tool(
-    catalogue: dict[str, Skill], runner: Callable[[SkillRun], Awaitable[tuple[int, str]]]
+    catalogue: dict[str, Skill],
+    runner: Callable[[SkillRun], Awaitable[SkillResult]],
+    store: ArtifactStore | None,
 ) -> BaseTool:
     """run_skill：只跑技能自己声明的入口，参数只能填值不能改命令。
 
@@ -344,26 +376,59 @@ def _run_tool(
         argv: list[str] = []
         for key in sorted(provided):
             argv.extend([f"--{key}", str(provided[key])])
-        code, output = await runner(
+        artifacts = tuple(str(item) for item in (runtime.get("artifacts") or ()))
+        result = await runner(
             SkillRun(
                 script=script_path.read_text(encoding="utf-8"),
                 argv=tuple(argv),
                 network=bool(runtime.get("network")),
                 home=home,
+                artifacts=artifacts,
             )
         )
-        payload = {
+        payload: dict[str, Any] = {
             "name": name,
-            "ok": code == 0,
-            "exitCode": code,
-            "output": output[:MAX_RESOURCE],
+            "ok": result.exit_code == 0,
+            "exitCode": result.exit_code,
+            "output": result.output[:MAX_RESOURCE],
         }
-        result = ToolResult.success(payload) if code == 0 else ToolResult.failure(
+        kept = [item for item in result.files if _wanted(item.name, artifacts)]
+        if kept:
+            payload["artifacts"] = _store_all(store, name, kept)
+        elif artifacts and result.exit_code == 0:
+            # 声明了产物却什么都没收到：几乎总是脚本写错了路径（容器里唯一可写的是
+            # /output）。不提醒的话，模型会以为文件已经给用户了。
+            payload["warning"] = (
+                f"声明了产物 {'、'.join(artifacts)}，但没收到任何文件；"
+                "脚本要把产物写到 /output 目录"
+            )
+        outcome = ToolResult.success(payload) if result.exit_code == 0 else ToolResult.failure(
             BusinessError(
-                f"技能 {name} 执行失败（退出码 {code}）",
+                f"技能 {name} 执行失败（退出码 {result.exit_code}）",
                 hint="看 output 里的报错；参数格式不对是最常见原因",
             )
         )
-        return serialize(result)
+        return serialize(outcome)
 
     return run_skill
+
+
+def _wanted(filename: str, patterns: tuple[str, ...]) -> bool:
+    """按声明的模式挑产物。全收会把脚本顺手写的中间文件也塞进用户下载列表。"""
+    return any(fnmatch.fnmatch(filename, pattern) for pattern in patterns)
+
+
+def _store_all(
+    store: ArtifactStore | None, skill: str, files: list[SandboxFile]
+) -> list[dict[str, object]]:
+    """存进产物库。没配 store 时抛错——静默丢弃等于骗模型「文件给你了」。"""
+    if store is None:
+        raise ParamError(
+            f"技能 {skill} 有产物，但服务端没有配置产物存储",
+            hint="告诉用户产物不可用；不要声称文件已经提供",
+        )
+    items: list[dict[str, object]] = []
+    for item in files:
+        media_type = mimetypes.guess_type(item.name)[0] or "application/octet-stream"
+        items.append(store.put(item.name, media_type, item.content).to_payload())
+    return items

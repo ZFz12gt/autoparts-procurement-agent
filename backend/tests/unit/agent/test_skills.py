@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
+from autoparts.agent.artifacts import InMemoryArtifactStore
+from autoparts.agent.sandbox import SandboxFile
 from autoparts.agent.skills import (
     MAX_BODY,
     READ_TOOL,
+    SkillResult,
     SkillRun,
     index_prompt,
     load_skills,
@@ -276,8 +279,8 @@ def test_run_skill_is_not_registered_without_a_runner(tmp_path: Path) -> None:
 def test_run_skill_requires_a_runtime_declaration(tmp_path: Path) -> None:
     write_bundle(tmp_path)
 
-    async def runner(_run: SkillRun) -> tuple[int, str]:
-        return 0, "ok"
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
@@ -295,9 +298,9 @@ def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> N
     )
     seen: list[SkillRun] = []
 
-    async def runner(run: SkillRun) -> tuple[int, str]:
+    async def runner(run: SkillRun) -> SkillResult:
         seen.append(run)
-        return 0, "抓完了"
+        return SkillResult(0, "抓完了")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
@@ -319,9 +322,9 @@ def test_run_skill_network_is_only_what_the_skill_declares(tmp_path: Path) -> No
     write_bundle(tmp_path, runtime="runtime:\n  entry: run.py\n  network: true\n")
     seen: list[SkillRun] = []
 
-    async def runner(run: SkillRun) -> tuple[int, str]:
+    async def runner(run: SkillRun) -> SkillResult:
         seen.append(run)
-        return 0, "ok"
+        return SkillResult(0, "ok")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
     asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
@@ -333,8 +336,8 @@ def test_run_skill_refuses_an_entry_outside_the_skill_directory(tmp_path: Path) 
     """entry 也是路径：写 ../ 就能让容器跑别的脚本。"""
     write_bundle(tmp_path, runtime="runtime:\n  entry: ../run.py\n")
 
-    async def runner(_run: SkillRun) -> tuple[int, str]:
-        return 0, "不该跑到这里"
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "不该跑到这里")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
@@ -345,8 +348,8 @@ def test_run_skill_refuses_an_entry_outside_the_skill_directory(tmp_path: Path) 
 def test_run_skill_reports_a_missing_script(tmp_path: Path) -> None:
     write_bundle(tmp_path, runtime="runtime:\n  entry: nope.py\n")
 
-    async def runner(_run: SkillRun) -> tuple[int, str]:
-        return 0, "x"
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "x")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
@@ -362,8 +365,8 @@ def test_run_skill_validates_params(tmp_path: Path) -> None:
         ),
     )
 
-    async def runner(_run: SkillRun) -> tuple[int, str]:
-        return 0, "ok"
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok")
 
     tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
 
@@ -373,3 +376,78 @@ def test_run_skill_validates_params(tmp_path: Path) -> None:
         asyncio.run(
             tools["run_skill"].ainvoke({"name": "bundle", "params": {"url": "x", "evil": "y"}})
         )
+
+
+def test_run_skill_stores_declared_artifacts(tmp_path: Path) -> None:
+    """声明了产物的技能：文件要变成用户能下载的产物，而不是随容器退出丢掉。"""
+    write_bundle(
+        tmp_path,
+        runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n",
+    )
+    seen: list[SkillRun] = []
+    store = InMemoryArtifactStore()
+
+    async def runner(run: SkillRun) -> SkillResult:
+        seen.append(run)
+        return SkillResult(
+            0,
+            "画好了",
+            (
+                SandboxFile("chart.png", b"\x89PNG"),
+                SandboxFile("debug.log", b"noise"),
+            ),
+        )
+
+    tools = {
+        tool.name: tool
+        for tool in skill_tools(load_skills(tmp_path), runner=runner, store=store)
+    }
+    payload = json.loads(
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
+    )
+
+    # 执行器要知道该收集产物，否则 /output 根本不会挂上去
+    assert seen[0].artifacts == ("*.png",)
+    # 只收声明过的模式：脚本顺手写的中间文件不该出现在用户的下载列表里
+    stored = payload["data"]["artifacts"]
+    assert [item["filename"] for item in stored] == ["chart.png"]
+    assert store.get(stored[0]["id"]).content == b"\x89PNG"
+
+
+def test_run_skill_warns_when_declared_artifacts_are_missing(tmp_path: Path) -> None:
+    """写了 artifacts 却什么都没产出：几乎总是脚本把文件写到了 /output 之外。"""
+    write_bundle(
+        tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n"
+    )
+
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok")
+
+    tools = {
+        tool.name: tool
+        for tool in skill_tools(
+            load_skills(tmp_path), runner=runner, store=InMemoryArtifactStore()
+        )
+    }
+    payload = json.loads(asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"})))
+
+    assert "artifacts" not in payload["data"]
+    assert "/output" in payload["data"]["warning"]
+
+
+def test_run_skill_refuses_to_drop_artifacts_silently(tmp_path: Path) -> None:
+    """没配产物存储就报错：静默丢弃等于骗模型「文件已经给用户了」。"""
+    write_bundle(
+        tmp_path, runtime="runtime:\n  entry: run.py\n  artifacts:\n    - '*.png'\n"
+    )
+
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok", (SandboxFile("chart.png", b"x"),))
+
+    tools = {
+        tool.name: tool
+        for tool in skill_tools(load_skills(tmp_path), runner=runner)  # 不给 store
+    }
+
+    with pytest.raises(ParamError):
+        asyncio.run(tools["run_skill"].ainvoke({"name": "bundle"}))
