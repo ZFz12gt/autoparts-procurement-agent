@@ -20,9 +20,12 @@ const MARKS: Record<StepStatus, string> = {
 export default function PhaseBar({
   visited,
   current,
+  labels,
 }: {
   visited: readonly Phase[];
   current: Phase | null;
+  /** 后端下发的阶段文案（harness.yaml 改了就变）；没到的阶段还没收到，用内置文案。 */
+  labels?: Partial<Record<Phase, string>>;
 }) {
   if (!current) return null;
   const statuses = stepStatuses(visited, current);
@@ -36,7 +39,7 @@ export default function PhaseBar({
             <span className="mark" aria-hidden>
               {MARKS[status]}
             </span>
-            <span className="phase-label">{step.label}</span>
+            <span className="phase-label">{labels?.[step.phase] ?? step.label}</span>
             {status === "skipped" ? <span className="sr-only">（已跳过）</span> : null}
           </li>
         );

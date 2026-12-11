@@ -329,6 +329,23 @@ describe("阶段", () => {
     expect(state.phase).toBe("executing");
     expect(state.phaseLabel).toBe("执行中");
   });
+
+  it("记住每个阶段的后端文案：改 yaml 的 label 要能被看见", () => {
+    const state = run([
+      { type: "phase", phase: "planning", label: "📝 规划中" },
+      { type: "phase", phase: "executing", label: "⚙️ 执行中" },
+    ]);
+
+    expect(state.labels).toEqual({ planning: "📝 规划中", executing: "⚙️ 执行中" });
+  });
+
+  it("新一轮清掉上一轮的文案，避免拿旧 label 冒充新阶段", () => {
+    const first = run([{ type: "phase", phase: "result", label: "📊 已完成" }]);
+    const second = addUser(first, "再查一次");
+
+    expect(second.labels).toEqual({});
+    expect(second.phase).toBeNull();
+  });
 });
 
 describe("todo_update", () => {

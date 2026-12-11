@@ -34,6 +34,9 @@ export interface TurnState {
   items: TurnItem[];
   phase: Phase | null;
   phaseLabel: string;
+  /** 后端下发的阶段文案（harness.yaml: phases[].label）。进度条优先用它，
+   * 缺了才回退到前端内置文案——否则改 yaml 的 label 永远不会被看见。 */
+  labels: Partial<Record<Phase, string>>;
   /** 这一轮真实经过的阶段（去重、按顺序）：进度条据此区分「已过」与「跳过」。 */
   visited: Phase[];
   /** 模型写的计划（后端整份下发，这里整份替换）。 */
@@ -49,6 +52,7 @@ export const EMPTY_TURN: TurnState = {
   items: [],
   phase: null,
   phaseLabel: "",
+  labels: {},
   visited: [],
   todos: [],
   sessionId: null,
@@ -140,6 +144,7 @@ export function addUser(state: TurnState, text: string): TurnState {
     // 新一轮开始：阶段清空，进度条重新从「规划」点亮
     phase: null,
     phaseLabel: "",
+    labels: {},
     visited: [],
     settled: false,
   };
@@ -200,6 +205,7 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
         ...state,
         phase: event.phase,
         phaseLabel: event.label,
+        labels: { ...state.labels, [event.phase]: event.label },
         visited: state.visited.includes(event.phase)
           ? state.visited
           : [...state.visited, event.phase],

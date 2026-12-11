@@ -12,6 +12,7 @@ import { useState } from "react";
 
 import Chart from "@/components/Chart";
 import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
+import Markdown from "@/components/Markdown";
 import PhaseBar from "@/components/PhaseBar";
 import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
 import { parseArtifact } from "@/lib/artifact";
@@ -79,7 +80,7 @@ export default function ChatPanel({
 
   return (
     <section className="panel">
-      <PhaseBar visited={state.visited} current={state.phase} />
+      <PhaseBar visited={state.visited} current={state.phase} labels={state.labels} />
       <TodoPanel todos={state.todos} />
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
@@ -172,7 +173,7 @@ function Item({ item }: { item: TurnItem }) {
     case "assistant":
       return (
         <div className="bubble assistant">
-          {item.text}
+          <Markdown text={item.text} />
           {item.streaming ? <span className="caret" aria-hidden /> : null}
         </div>
       );
