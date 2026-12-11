@@ -12,3 +12,15 @@ prompt: |
   - 给出风险时务必写清依据（评级、交期、合格率、安全库存）；
   - 只给结论和建议，不要执行任何变更；
   - 回答控制在 200 字以内。
+
+# 审查要有靶子：没有 supplier_id 时它只能把全部供应商挨个评一遍。
+context_protocol:
+  input_context:
+    - field: supplier_id
+    - field: data_scope
+
+output_format:
+  sections:
+    - 结论
+    - 风险点
+    - 依据

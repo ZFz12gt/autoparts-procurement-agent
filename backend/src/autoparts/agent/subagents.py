@@ -31,6 +31,7 @@ from .harness.approval import APPROVAL_TOOLS
 __all__ = [
     "ANALYST_PROMPT",
     "DELEGATE_TOOL",
+    "SUBAGENT_DENIED",
     "SubAgentSpec",
     "build_delegate_tool",
     "default_subagents",
@@ -43,6 +44,24 @@ logger = get_logger(__name__)
 
 #: 主 Agent 看到的工具名。子 Agent 内部不许再委派，所以这个名字不会出现在它的工具表里。
 DELEGATE_TOOL = "analyze_with_subagent"
+
+#: 除了写工具之外还要藏起来的工具：它们不改 ERP，但**子 Agent 不该动全局状态**。
+#: - ``remember`` / ``write_todos``：子图的 state 与主图不共享，写了等于丢掉；
+#: - ``ask_missing_fields``：子 Agent 的输出会被主 Agent 引用，它问不了用户；
+#: - ``run_python`` / ``run_skill`` / ``run_workspace_file``：开销大且会失败，
+#:   让子图去跑等于把「子任务失败」变成一个很难解释的空结论。
+SUBAGENT_DENIED: frozenset[str] = frozenset(
+    {
+        DELEGATE_TOOL,  # 不做层级递归
+        "remember",
+        "write_todos",
+        "ask_missing_fields",
+        "run_python",
+        "run_skill",
+        "run_workspace_file",
+        "write_workspace_file",
+    }
+)
 
 ANALYST_PROMPT = """你是采购数据分析助手。你只做分析和查证，不下单、不改数据。
 
@@ -68,15 +87,44 @@ class SubAgentSpec:
     #: 允许使用的工具名前缀（例如 "part_"）；空表示「所有只读工具」
     allow: tuple[str, ...] = ()
     max_turns: int = 6
+    #: 输出必须包含的小节（来自 ``output_format.sections``）。
+    #: 子 Agent 的结论会被主 Agent 直接引用，没约束时它常常只给一句结论、不给出处。
+    sections: tuple[str, ...] = ()
+    #: 委派时**必须**传达的上下文（来自 ``context_protocol.input_context``）。
+    #: 缺了这些，子 Agent 只能猜「给谁查的」「查什么范围」。
+    context_fields: tuple[str, ...] = ()
+
+    @property
+    def system_prompt(self) -> str:
+        """正文 + 输出契约 + 上下文说明。拼好的提示词在装配时算一次就够。"""
+        parts = [self.prompt.rstrip()]
+        if self.sections:
+            bullet = "\n".join(f"- {name}" for name in self.sections)
+            parts.append(
+                "## 输出契约（必须严格遵守）\n"
+                f"回答里必须出现以下小节，缺一个都算不合格：\n{bullet}"
+            )
+        if self.context_fields:
+            bullet = "、".join(self.context_fields)
+            parts.append(
+                "## 上下文\n"
+                f"委派时会给你这些信息：{bullet}。已经给出的字段直接用，不要再问。"
+            )
+        return "\n\n".join(parts) + "\n"
 
 
 def read_only_subset(tools: Sequence[BaseTool]) -> list[BaseTool]:
-    """只留不写数据的工具。
+    """只留不写数据、也不动全局状态的工具。
 
     按 ``APPROVAL_TOOLS``（写操作白名单）反推，而不是手写一份：新增写工具时，
     它会自动被排除——这正是「安全边界跟着代码走，不跟着记性走」。
+    ``SUBAGENT_DENIED`` 再补上那些不改 ERP 但子图用不了的工具。
     """
-    return [tool for tool in tools if tool.name not in APPROVAL_TOOLS]
+    return [
+        tool
+        for tool in tools
+        if tool.name not in APPROVAL_TOOLS and tool.name not in SUBAGENT_DENIED
+    ]
 
 
 def default_subagents() -> tuple[SubAgentSpec, ...]:
@@ -132,7 +180,32 @@ def _to_spec(meta: object, stem: str) -> SubAgentSpec | None:
         prompt=prompt,
         allow=tuple(str(item) for item in allow),
         max_turns=int(turns) if isinstance(turns, int) and turns > 0 else 6,
+        sections=_output_sections(meta.get("output_format")),
+        context_fields=_context_fields(meta.get("context_protocol")),
     )
+
+
+def _output_sections(value: object) -> tuple[str, ...]:
+    """``output_format.sections``。写成 mapping 时取它的 sections 键，也接受直接给列表。"""
+    if isinstance(value, dict):
+        value = value.get("sections")
+    if not isinstance(value, list):
+        return ()
+    return tuple(str(item).strip() for item in value if str(item).strip())
+
+
+def _context_fields(value: object) -> tuple[str, ...]:
+    """``context_protocol.input_context``。每条可以写成字符串或 {field: ...}。"""
+    if isinstance(value, dict):
+        value = value.get("input_context")
+    if not isinstance(value, list):
+        return ()
+    fields: list[str] = []
+    for item in value:
+        name = item.get("field") if isinstance(item, dict) else item
+        if name is not None and str(name).strip():
+            fields.append(str(name).strip())
+    return tuple(fields)
 
 
 def subagent_tools(tools: Sequence[BaseTool], spec: SubAgentSpec) -> list[BaseTool]:
@@ -161,18 +234,25 @@ def build_delegate_tool(
         graphs[spec.name] = create_agent(
             model,
             subagent_tools(tools, spec),
-            system_prompt=spec.prompt,
+            system_prompt=spec.system_prompt,
             name=f"autoparts-{spec.name}",
         )
     catalogue = {spec.name: spec for spec in resolved}
     menu = "、".join(f"{spec.name}（{spec.description}）" for spec in resolved)
 
     @tool(DELEGATE_TOOL)
-    async def delegate(task: str, agent: str = resolved[0].name) -> str:
+    async def delegate(
+        task: str,
+        agent: str = resolved[0].name,
+        context: dict[str, Any] | None = None,
+    ) -> str:
         """把需要多步查询/统计的问题交给子 Agent，它只读、不能下单。
 
         适合：趋势、对比、按条件筛选后汇总（「这个月哪些件采购最多」）。
         不适合：单个字段的查询（自己查更快），以及任何写操作（它没有权限）。
+
+        ``context`` 是子 Agent 需要的上下文（用户身份、数据范围、已查到的事实）。
+        不传的话它会在一个空白背景里做分析，结论往往答非所问。
         """
         spec = catalogue.get(agent.strip())
         if spec is None:
@@ -181,7 +261,7 @@ def build_delegate_tool(
                 hint=f"可用的有：{menu}",
             )
         result = await graphs[spec.name].ainvoke(
-            {"messages": [HumanMessage(content=task)]},
+            {"messages": [HumanMessage(content=_compose_task(spec, task, context))]},
             # 递归上限兜底：子 Agent 内部工具调用失控时，宁可报错也不要烧钱
             config={"recursion_limit": spec.max_turns * 2},
         )
@@ -194,6 +274,27 @@ def build_delegate_tool(
         return text
 
     return delegate
+
+
+def _compose_task(
+    spec: SubAgentSpec, task: str, context: dict[str, Any] | None
+) -> str:
+    """把任务与上下文拼成子 Agent 的第一条用户消息。
+
+    上下文用扁平的「键：值」列，不用 JSON：子 Agent 读 JSON 时容易把嵌套层级
+    当成结论结构，回答就变成一堆花括号。
+    """
+    lines = [task.strip()]
+    if context:
+        rendered = [f"- {key}: {value}" for key, value in context.items() if str(value).strip()]
+        if rendered:
+            lines.append("\n【上下文】\n" + "\n".join(rendered))
+    missing = [name for name in spec.context_fields if not (context or {}).get(name)]
+    if missing:
+        # 不报错：缺上下文时子 Agent 仍可能查得出来。但必须让它知道缺了什么，
+        # 否则它会自己编一个「默认用户」或「全部数据范围」。
+        lines.append("\n【缺少的上下文】\n" + "、".join(missing) + "\n缺的就说缺，不要猜。")
+    return "\n".join(lines)
 
 
 def _final_text(messages: Sequence[Any]) -> str:
