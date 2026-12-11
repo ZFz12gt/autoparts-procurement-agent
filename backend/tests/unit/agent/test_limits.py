@@ -10,12 +10,16 @@ import json
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
+from langchain_core.messages import AIMessage
+
 from autoparts.agent.harness.limits import (
     CallLimitMiddleware,
     CallLimits,
     EscalationPolicy,
     escalate,
 )
+from autoparts.shared.errors import BusinessError
 
 # ---------------------------------------------------------------- 升级
 
@@ -105,3 +109,37 @@ def test_sync_path_counts_too() -> None:
     result = middleware.wrap_tool_call(tool_call_request(["a"]), handler)
 
     assert result.status == "error"
+
+
+# ---------------------------------------------------------------- 模型调用上限
+
+
+def state_with(*, ai: int, tool_calls: int = 0) -> Any:
+    messages: list[object] = []
+    for _ in range(ai):
+        messages.append(AIMessage(content="想想"))
+    if tool_calls:
+        messages.append(SimpleNamespace(tool_calls=[{"id": str(i)} for i in range(tool_calls)]))
+    return {"messages": messages}
+
+
+def test_model_calls_under_the_limit_pass() -> None:
+    CallLimitMiddleware(CallLimits(model_calls=3)).before_model(state_with(ai=2), None)
+
+
+def test_model_calls_over_the_limit_stop_the_run() -> None:
+    """工具上限防「反复调同一个工具」，模型上限防「想不清楚但一直想」。"""
+    middleware = CallLimitMiddleware(CallLimits(model_calls=2))
+
+    with pytest.raises(BusinessError) as excinfo:
+        middleware.before_model(state_with(ai=2), None)
+
+    assert "上限" in excinfo.value.message
+    assert excinfo.value.to_dict()["hint"]
+
+
+async def test_async_model_call_limit_path_too() -> None:
+    middleware = CallLimitMiddleware(CallLimits(model_calls=1))
+
+    with pytest.raises(BusinessError):
+        await middleware.abefore_model(state_with(ai=1), None)

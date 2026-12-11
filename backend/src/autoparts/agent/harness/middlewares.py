@@ -31,8 +31,10 @@ from ...shared.log import get_logger
 from ..memory import MemoryStore, format_memories
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
+from .circuit_breaker import CircuitBreakerMiddleware
 from .config import HarnessConfig
 from .limits import CallLimitMiddleware, CallLimits
+from .memory_update import MemoryUpdateMiddleware
 from .phases import PHASE_LABELS, Phase, PhaseMachine
 from .router import RouteDecision, route
 from .tool_errors import ToolErrorMiddleware
@@ -160,11 +162,17 @@ def build_middlewares(
     today: Callable[[], date] = date.today,
     approval: bool = True,
     limits: CallLimits | None = None,
+    breaker: bool = True,
 ) -> list[AgentMiddleware]:
-    """装配中间件。**顺序即执行顺序**：上下文 → 长期记忆 → 预热 → 阶段 → 审批 → 异常兜底。
+    """装配中间件。**顺序即执行顺序**：
 
-    ``ToolErrorMiddleware`` 放最后：它包住的是工具执行本身，越靠内层越贴近真实调用，
-    也就能兜住前面所有中间件在工具阶段抛出的错。
+    上下文 → 长期记忆 → 预热 → 阶段 → 沙箱熔断 → 审批 → 调用上限 → 异常兜底 → 记忆更新。
+
+    两条位置上的讲究：
+    - ``ToolErrorMiddleware`` 放最后（工具阶段最内层）：它兜住前面所有中间件在工具阶段
+      抛出的错，所以必须贴着工具执行；
+    - ``MemoryUpdateMiddleware`` 在 after_agent 阶段收尾：那时回合已经成功，才值得记。
+      它注册在最后，``after_agent`` 逆序执行反而先跑——先存记忆，再做别的事。
     """
     middlewares: list[AgentMiddleware] = [
         ContextInjectionMiddleware(config, today=today),
@@ -174,10 +182,15 @@ def build_middlewares(
     if warm_memory is not None:
         middlewares.append(WarmMemoryMiddleware(warm_memory))
     middlewares.append(HarnessPhaseMiddleware(config, today=today))
+    if breaker:
+        # 熔断在审批之前：被熔断的工具不该先弹一张审批卡再告诉用户「执行不了」
+        middlewares.append(CircuitBreakerMiddleware())
     if approval:
         middlewares.append(ApprovalMiddleware())
     middlewares.append(CallLimitMiddleware(limits or CallLimits()))
     middlewares.append(ToolErrorMiddleware())
+    if memory is not None:
+        middlewares.append(MemoryUpdateMiddleware(memory))
     return middlewares
 
 

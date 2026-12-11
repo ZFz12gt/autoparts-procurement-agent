@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from ...shared.envelope import ToolResult, serialize
@@ -94,11 +94,30 @@ class CallLimitMiddleware(AgentMiddleware):
     计数挂在**请求级**的实例上是有风险的（中间件实例跨请求共享），所以这里不用实例字段，
     而是把计数写进消息条数：模型调用次数 ≈ 本轮新增的 AI 消息数，工具调用次数 ≈
     tool_call 条数。慢一点，但没有并发 bug。
+
+    两道上限管的是不同的事：工具上限防「同一个工具反复调」，模型上限防「想不清楚
+    但一直想」——后者在推理模型上尤其常见，一次回合烧掉几十万 token 也只有它拦得住。
     """
 
     def __init__(self, limits: CallLimits = CallLimits()) -> None:
         super().__init__()
         self._limits = limits
+
+    def before_model(self, state: Any, runtime: Any) -> None:
+        self._check_model_calls(state)
+
+    async def abefore_model(self, state: Any, runtime: Any) -> None:
+        self._check_model_calls(state)
+
+    def _check_model_calls(self, state: Any) -> None:
+        limit = self._limits.model_calls
+        used = _model_calls_so_far(state)
+        if used >= limit:
+            logger.warning("模型调用次数超限（%s），本轮回停", used)
+            raise BusinessError(
+                f"模型调用次数超过上限（{limit} 次）",
+                hint="把问题拆小再问一次；反复思考说明这个问题需要更明确的输入",
+            )
 
     async def awrap_tool_call(
         self,
@@ -123,6 +142,11 @@ class CallLimitMiddleware(AgentMiddleware):
                 request.tool_call, f"工具调用次数超过上限（{limit} 次）"
             )
         return handler(request)
+
+
+def _model_calls_so_far(state: Any) -> int:
+    messages = (state or {}).get("messages") or []
+    return sum(1 for message in messages if isinstance(message, AIMessage))
 
 
 def _tool_calls_so_far(state: Any) -> int:
