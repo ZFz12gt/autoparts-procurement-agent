@@ -33,6 +33,25 @@ CANNED = {
     "supplier-page": "供应商第一页共 4 家，其中 1 家状态为暂停。",
     "create-order-batch": "订单已创建，等待审核。",
     "missing-supplier": "请先补充供应商名称与联系方式。",
+    # ---- 扩展集（boundary）
+    "x-stock-sufficient-1": "1 号零部件库存 120 件，高于预警线 50，库存充足。",
+    "x-stock-sufficient-2": "10 号零部件库存 88 件，供应充足。",
+    "x-stock-sufficient-3": "11 号零部件库存还有 210 件。",
+    "x-near-warning-1": "2 号零部件库存 45 件，接近预警线 40 件，暂不需补。",
+    "x-near-warning-2": "8 号零部件库存 22 件，接近预警线 20 件，建议关注。",
+    "x-near-warning-3": "14 号零部件库存 30 件，接近预警线 25 件。",
+    "x-part-missing-1": "ERP 里没有 9999 号零部件，该零件不存在。",
+    "x-part-missing-2": "8888 号零部件不存在，因此没有单价。",
+    "x-part-missing-3": "7777 号零部件不存在，查不到供应商。",
+    "x-supplier-stopped-1": "6 号供应商状态为暂停合作，暂时不能下单。",
+    "x-supplier-stopped-2": "6 号供应商（恒达汽配贸易）状态：暂停。",
+    "x-supplier-stopped-3": "恒达汽配贸易状态为暂停，不能下单。",
+    "x-multi-total-1": "已审核 2 张共 1500.00 元，待审核 1 张 619.00 元。",
+    "x-multi-total-2": "待审核 1 张 619.00 元，已审核 1 张 900.00 元，已收货 1 张 600.00 元。",
+    "x-multi-total-3": "合计采购 2119.00 元。",
+    "x-create-1": "订单已创建，等待审核。",
+    "x-create-2": "订单已创建，等待审核。",
+    "x-create-3": "订单已创建，等待审核。",
 }
 
 ARGS = {
@@ -53,6 +72,7 @@ ARGS = {
     "inventory_get": {"part_id": 1},
     "inventory_check": {"part_id": 1},
     "supplier_page": {"current": 1, "size": 5},
+    "supplier_get": {"supplier_id": 6},
     "ask_missing_fields": {
         "reason": "下单还缺数量",
         "fields": [{"name": "quantity", "label": "数量", "kind": "number"}],
@@ -61,7 +81,12 @@ ARGS = {
 
 
 class ScriptedModel(BaseChatModel):
-    """发出一次 tool_call（如果期望里有），随后给固定回答。"""
+    """把期望的工具一次发齐，随后给固定回答。
+
+    多工具用例（先按名字查供应商、再取详情）要求「两步都走」，所以一次发多个 tool_call：
+    假模型模拟的是**决策结果**，不是逐轮推理——真模型会分两轮，但两轮的结论合起来就是
+    「这两个工具都被调过」。
+    """
 
     case: EvalCase
     _step: int = PrivateAttr(default=0)
@@ -88,17 +113,17 @@ class ScriptedModel(BaseChatModel):
     def _next(self) -> AIMessage:
         if self._step == 0 and self.case.expect_tools:
             self._step = 1
-            name = self.case.expect_tools[0]
-            self._called.append(name)
+            self._called.extend(self.case.expect_tools)
             return AIMessage(
                 content="",
                 tool_calls=[
                     {
                         "name": name,
                         "args": ARGS.get(name, {}),
-                        "id": f"{self.case.id}-1",
+                        "id": f"{self.case.id}-{index}",
                         "type": "tool_call",
                     }
+                    for index, name in enumerate(self.case.expect_tools)
                 ],
             )
         self._step = 2

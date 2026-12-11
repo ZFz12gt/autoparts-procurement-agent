@@ -29,10 +29,16 @@ from autoparts.mcp.deps import build_dependencies
 from autoparts.mcp.server import create_server
 
 from .dataset import CASES, EvalCase
+from .extended import EXTENDED
 from .report import render
 from .scoring import CaseResult, score
 
 RESULTS = Path(__file__).with_name("results")
+
+
+def cases_for(extended: bool = False) -> tuple[EvalCase, ...]:
+    """正式集 / 全量集。扩展集要真模型才有意义，dry-run 跑它只是多一倍时间。"""
+    return (*CASES, *EXTENDED) if extended else CASES
 
 
 async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
@@ -110,13 +116,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="跑业务评测集")
     parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
     parser.add_argument("--save", action="store_true", help="把结果写到 results/")
+    parser.add_argument(
+        "--extended", action="store_true", help="连边界分支一起跑（36 条，慢）"
+    )
     args = parser.parse_args(argv)
 
     if args.mode == "live":
         print("live 模式需要真模型，请配置 DEEPSEEK_API_KEY 后自行接入 run_live()")
         return 2
 
-    results = asyncio.run(run())
+    results = asyncio.run(run(cases_for(args.extended)))
     print(render(results, mode=args.mode))
     if args.save:
         print(f"\n结果已写入 {save(results, mode=args.mode)}")

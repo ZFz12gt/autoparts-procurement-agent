@@ -13,7 +13,7 @@ import pytest
 from evals.business.dataset import CASES, EvalCase
 from evals.business.metrics import component_metrics
 from evals.business.report import render
-from evals.business.run import run, save
+from evals.business.run import cases_for, run, save
 from evals.business.scoring import score
 
 
@@ -141,3 +141,52 @@ def test_report_includes_the_component_line() -> None:
 
     assert "工具精确率" in text
     assert "召回率" in text
+
+
+# ---------------------------------------------------------------- 扩展集（边界分支）
+
+
+def test_extended_set_is_well_formed() -> None:
+    """扩展集和正式集一样要能跑：id 不重复、每条都有兜底回答、工具都有参数。"""
+    from evals.business.extended import EXTENDED
+    from evals.business.fakes import ARGS, CANNED
+
+    assert len(EXTENDED) == 18
+    assert len({case.id for case in EXTENDED}) == 18
+    assert not ({case.id for case in EXTENDED} & {case.id for case in CASES})
+    assert [case.id for case in EXTENDED if case.id not in CANNED] == []
+    missing_args = {
+        tool for case in EXTENDED for tool in case.expect_tools if tool not in ARGS
+    }
+    assert missing_args == set()
+
+
+def test_extended_set_covers_the_six_boundary_branches() -> None:
+    from evals.business.extended import EXTENDED
+
+    ids = [case.id for case in EXTENDED]
+
+    for branch in ("stock-sufficient", "near-warning", "part-missing", "supplier-stopped",
+                   "multi-total", "create"):
+        assert sum(1 for item in ids if item.startswith(f"x-{branch}")) == 3
+
+
+def test_extended_set_marks_write_cases_as_interrupts() -> None:
+    """写操作必须是 interrupt：否则「没停下来」这件事会被当成通过。"""
+    from evals.business.extended import EXTENDED
+
+    for case in EXTENDED:
+        if "write" in case.tags:
+            assert case.expect_interrupt is True
+
+
+def test_dry_run_covers_both_sets() -> None:
+    results = asyncio.run(run(cases_for(extended=True)))
+
+    assert len(results) == len(CASES) + 18
+    assert all(item.passed for item in results)
+
+
+def test_base_set_is_the_default() -> None:
+    """默认只跑正式集：扩展集要真模型才有意义，dry-run 跑它只是多一倍时间。"""
+    assert cases_for() == CASES
