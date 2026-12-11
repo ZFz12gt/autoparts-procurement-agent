@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = False
     sandbox_image: str = "python:3.13-slim"
     sandbox_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
+    #: 出图单独一套超时：matplotlib 首次启动要扫字体表（没烤缓存的话 1~3 秒），
+    #: 用算账的 5 秒去卡它，结果就是「图表偶尔失败」这种最难受的故障。
+    sandbox_chart_timeout_seconds: float = Field(default=25.0, gt=0, le=120)
     #: 预热容器数。0 = 每次新起一个容器（慢但简单）；>0 则复用空转容器
     sandbox_pool_size: int = Field(default=0, ge=0, le=8)
     #: 关掉它要显式写 False：Docker 默认档允许 ptrace 等一批沙箱用不到的系统调用。
@@ -97,6 +100,9 @@ class Settings(BaseSettings):
 
     # ---------- HTTP API ----------
     api_port: int = Field(default=8000, ge=1, le=65_535)
+    #: 允许跨域访问的来源。默认全开只适用于开发；生产写具体域名（逗号分隔）。
+    #: 前后端分端口部署时没有它，浏览器会直接拦掉所有请求。
+    cors_origins: list[str] = Field(default_factory=lambda: ["*"])
 
     # ---------- 校验 ----------
     @field_validator("deepseek_api_key")
@@ -123,6 +129,15 @@ class Settings(BaseSettings):
         if not value.strip():
             raise ValueError("不能为空字符串")
         return value.strip()
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _check_origins(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value if item.strip()]
+        if not cleaned:
+            # 空列表会让 CORSMiddleware 一句都不放行，看起来像「前端挂了」
+            raise ValueError("不能为空；要么写 '*'，要么写具体来源，例：https://a.example.com")
+        return cleaned
 
     # ---------- 派生 ----------
     def require_llm_key(self) -> SecretStr:
@@ -166,10 +181,12 @@ class Settings(BaseSettings):
             "harness_config": str(self.harness_config),
             "sandbox_enabled": self.sandbox_enabled,
             "sandbox_pool_size": self.sandbox_pool_size,
+            "sandbox_image": self.sandbox_image,
             "sandbox_seccomp": self.sandbox_seccomp,
             "web_tools_enabled": self.web_tools_enabled,
             "mcp_sse_url": self.mcp_sse_url,
             "api_port": self.api_port,
+            "cors_origins": self.cors_origins,
         }
 
 

@@ -20,12 +20,14 @@ from pathlib import Path
 from typing import cast
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from .. import __version__
-from ..agent.artifacts import InMemoryArtifactStore
+from ..agent.artifacts import ArtifactStore, InMemoryArtifactStore, MongoArtifactStore
+from ..agent.charts import ChartRunner
 from ..agent.documents import document_tool, table_tool
 from ..agent.harness.config import HarnessConfig, load_harness_config
 from ..agent.harness.forms import interaction_tools
@@ -35,25 +37,32 @@ from ..agent.harness.router import Classifier
 from ..agent.harness.todos import todo_tool
 from ..agent.llm import get_thinking_model, get_tool_model
 from ..agent.mcp_tools import MCPSource, open_tools_or_empty
-from ..agent.memory import InMemoryMemoryStore, memory_tools
+from ..agent.memory import InMemoryMemoryStore, MongoMemoryStore, memory_tools
 from ..agent.prompts import available_prompts, load_prompt
 from ..agent.runtime import build_agent
 from ..agent.sandbox import (
     SECCOMP_PROFILE,
     DockerSandbox,
     Runner,
+    SandboxResult,
     _run_process,
     sandbox_tool,
 )
 from ..agent.sandbox_files import sandbox_file_tools
 from ..agent.sandbox_pool import SandboxPool
-from ..agent.skills import SkillRun, index_prompt, load_skills, skill_tools
+from ..agent.skills import SkillResult, SkillRun, index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
 from ..agent.workspace import Workspace, create_workspace
 from ..agent.workspace_tools import workspace_dir_for, workspace_tools
-from ..infrastructure.mongo import MongoStores, open_mongo
+from ..infrastructure.mongo import (
+    ARTIFACTS,
+    MEMORIES,
+    MongoStores,
+    ensure_indexes,
+    open_mongo,
+)
 from ..settings import Settings, get_settings
 from ..shared.errors import ConfigError, InfrastructureError
 from ..shared.log import configure_logging, get_logger
@@ -106,7 +115,7 @@ def _sandbox_executor(
 
 def _skill_runner(
     settings: Settings, executor: DockerSandbox | SandboxPool | None
-) -> Callable[[SkillRun], Awaitable[tuple[int, str]]] | None:
+) -> Callable[[SkillRun], Awaitable[SkillResult]] | None:
     """技能脚本的执行入口。没开沙箱就返回 None（于是不注册 run_skill）。
 
     技能脚本走**独立的一次性容器**，不共用 run_python 的预热池：脚本可能要联网、
@@ -127,18 +136,48 @@ def _skill_runner(
         seccomp=_seccomp(settings) or SECCOMP_PROFILE,
     )
 
-    async def _run(run: SkillRun) -> tuple[int, str]:
+    async def _run(run: SkillRun) -> SkillResult:
         # 技能脚本是仓库里经过评审的代码，不受 run_python 那份「模型代码白名单」约束；
         # 容器限制照旧（只读、无 root、cap-drop、超时）。
         sandbox = online if run.network else plain
         # 技能目录只读挂到 /skill：脚本能读同目录的数据文件，但写不回去
         mount = (run.home, "/skill") if run.home is not None else None
         result = await sandbox.run(
-            run.script, args=run.argv, network=run.network, mount=mount
+            run.script,
+            args=run.argv,
+            network=run.network,
+            mount=mount,
+            # 只有声明的技能才多挂一个可写的 /output：不声明就不该有写出通道
+            collect=bool(run.artifacts),
         )
-        return result.exit_code, f"{result.stdout}{result.stderr}".strip()
+        return SkillResult(
+            exit_code=result.exit_code,
+            output=f"{result.stdout}{result.stderr}".strip(),
+            files=result.files,
+        )
 
     return _run
+
+
+def _chart_runner(settings: Settings) -> ChartRunner | None:
+    """出图执行器。没开沙箱就返回 None（render_chart 仍然可用，只是只能出 json）。
+
+    单独一套超时：matplotlib 首次启动要扫字体表，用算账那套 5 秒去卡它，
+    结果就是「图表偶尔失败」——最难查的那类故障。
+    """
+    if not settings.sandbox_enabled:
+        return None
+
+    executor = DockerSandbox(
+        image=settings.sandbox_image,
+        timeout=settings.sandbox_chart_timeout_seconds,
+        seccomp=_seccomp(settings) or SECCOMP_PROFILE,
+    )
+
+    async def _render(script: str, data: str) -> SandboxResult:
+        return await executor.run(script, args=(data,), collect=True)
+
+    return _render
 
 
 def _open_storage(settings: Settings) -> MongoStores | None:
@@ -203,6 +242,7 @@ def create_app(
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
     workspace: Workspace | None = None,
+    artifacts: ArtifactStore | None = None,
 ) -> FastAPI:
     """装配应用。参数都可注入，默认按配置取（生产路径）。
 
@@ -217,6 +257,12 @@ def create_app(
         # 审批中断必须能把回合存下来等用户点，所以图需要 checkpointer。
         # 配了 Mongo 就落库：否则重启后「等待审批的操作」消失，用户点批准只会拿到 404。
         mongo = _open_storage(resolved)
+        if mongo is not None:
+            # 索引建不上不该拦住启动（缺索引只是慢），但必须说出来
+            try:
+                ensure_indexes(mongo)
+            except Exception as exc:
+                logger.warning("建索引失败，按缺索引继续：%s", exc)
         prompt = load_prompt(settings=resolved)
         # 技能索引追加在系统提示末尾：只有名字和一句话，正文靠 load_skill 按需取
         skills = load_skills(resolved.skills_dir)
@@ -232,10 +278,21 @@ def create_app(
 
         async with AsyncExitStack() as stack:
             harness = load_harness_config(settings=resolved)
-            # 长期记忆：跨会话的稳定偏好（进程内实现，重启即忘）
-            memory = InMemoryMemoryStore()
-            # 产物（生成的文件）：跟着进程走，重启即失效，同会话存储一个道理
-            artifacts = InMemoryArtifactStore()
+            # 长期记忆：跨会话的稳定偏好。配了 Mongo 就落库（重启不丢 + 天然按用户隔离），
+            # 否则只存内存（重启即忘，演示够用）。
+            memory = (
+                MongoMemoryStore(mongo.client[resolved.mongo_db][MEMORIES])
+                if mongo is not None
+                else InMemoryMemoryStore()
+            )
+            # 产物（生成的文件）：配了 Mongo 就落库（重启不丢 + 下载链接在多副本间有效），
+            # 否则只存内存（重启即失效）。注入的那份由调用方管生命周期。
+            # 不能就地赋值给 ``artifacts``：那会让它在嵌套函数里变成局部变量，读不到外层参数。
+            files_store: ArtifactStore = artifacts or (
+                MongoArtifactStore(mongo.client[resolved.mongo_db][ARTIFACTS])
+                if mongo is not None
+                else InMemoryArtifactStore()
+            )
             # 沙箱工作区：按用户分目录、跨轮保留的草稿区（进程退出即删）
             work_area = workspace or create_workspace()
             if workspace is None:
@@ -248,31 +305,41 @@ def create_app(
             # 交互工具（补全表单）不依赖 ERP：MCP 挂了也照样能问用户要字段。
             # 分析子 Agent 用同一个模型：它和主 Agent 的区别是**工具权限**，不是模型。
             resolved_model = model or get_tool_model()
+            # 沙箱执行器只建一个：run_python 与 run_skill 共用一个（预热池才有意义）。
+            # 先建它再拼工具：图表的「出 PNG」能力需要沙箱，而 interaction_tools
+            # 是 extras 的第一项——顺序反了就只能把 chart 拆出来单独追加，
+            # 那样工具列表的顺序会随配置变化，不利于模型理解。
+            sandbox = _sandbox_executor(resolved)
             # 没有工具就没有数据源：这时开分析子 Agent 只会让它凭印象编数字，
             # 所以降级模式下只保留交互工具（问用户要字段）。
             extras = [
-                *interaction_tools(),
+                *interaction_tools(artifacts=files_store, png=_chart_runner(resolved)),
                 *memory_tools(memory),
                 # 文档与表格：产出可下载的文件，模板与转义都在后端，模型只给内容
-                document_tool(artifacts),
-                table_tool(artifacts),
+                document_tool(files_store),
+                table_tool(files_store),
                 # 计划与待办：写进图状态，前端读 state 里的 todos 渲染进度
                 todo_tool(),
             ]
             if resolved.web_tools_enabled:
                 # 默认关闭：外部网络是新的故障源与合规面，要用就显式打开
                 extras.extend(web_tools())
-            # 沙箱执行器只建一个：run_python 与 run_skill 共用一个（预热池才有意义）
-            sandbox = _sandbox_executor(resolved)
             if skills:
-                # run_skill 只在开了沙箱时注册：在宿主上跑技能脚本等于把 shell 交给模型
-                extras.extend(skill_tools(skills, runner=_skill_runner(resolved, sandbox)))
+                # run_skill 只在开了沙箱时注册：在宿主上跑技能脚本等于把 shell 交给模型。
+                # store 一路传下去，技能声明的产物才能变成用户可下载的文件。
+                extras.extend(
+                    skill_tools(
+                        skills,
+                        runner=_skill_runner(resolved, sandbox),
+                        store=files_store,
+                    )
+                )
             if sandbox is not None:
                 # 默认关闭的能力：开启后模型才能跑代码做精确计算
                 extras.append(
                     sandbox_tool(
                         sandbox,
-                        artifacts=artifacts,
+                        artifacts=files_store,
                         workspace_dir=lambda: workspace_dir_for(work_area),
                     )
                 )
@@ -285,7 +352,7 @@ def create_app(
                 )
                 extras.extend(workspace_tools(work_area, run=runner))
                 # 产出物要能被再次引用：模型得知道「刚才那个文件」叫什么
-                extras.extend(sandbox_file_tools(artifacts))
+                extras.extend(sandbox_file_tools(files_store))
                 if isinstance(sandbox, SandboxPool):
                     # 预热是后台动作：起不来只打日志，不能拖住启动
                     app.state.warmup = asyncio.create_task(sandbox.warm())
@@ -293,7 +360,10 @@ def create_app(
             if tools:
                 extras.append(
                     build_delegate_tool(
-                        tools,
+                        # 把 extras 也传进去：子 Agent 拿到图表/联网/技能读取后，
+                        # 才能真的做「查完自己出图」这种任务。写工具与
+                        # 改全局状态的工具由 read_only_subset 统一刷掉。
+                        [*tools, *extras],
                         model=resolved_model,
                         specs=load_subagents(resolved.subagents_dir),
                     )
@@ -321,7 +391,7 @@ def create_app(
                 agent=agent,
                 harness=harness,
                 memory=memory,
-                artifacts=artifacts,
+                artifacts=files_store,
                 traces=(
                     MongoTraceStore(mongo.client, resolved.mongo_db)
                     if mongo is not None
@@ -350,6 +420,19 @@ def create_app(
         description="基于 MCP 工具与四阶段 Harness 的采购 Agent 后端",
         version=__version__,
         lifespan=lifespan,
+    )
+    # CORS 必须在 include_router 之前装上：中间件是「包住整个 app」的，
+    # 后加也能生效，但放在这里读起来就是「谁进来先过这道关」。
+    # ``allow_credentials`` 不能与通配符并存（浏览器会直接拒掉预检），所以只在
+    # 配了具体来源时才开。
+    origins = list(resolved.cors_origins)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials="*" not in origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-Id"],
     )
     install_error_handlers(app)
     app.include_router(health.router)

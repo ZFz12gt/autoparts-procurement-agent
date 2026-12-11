@@ -24,6 +24,7 @@ from typing import Any, ClassVar, Literal
 ErrorType = Literal["param", "business", "system", "config"]
 
 __all__ = [
+    "AccessError",
     "AppError",
     "BusinessError",
     "ConfigError",
@@ -98,12 +99,25 @@ class ParamError(AppError):
 
 
 class BusinessError(AppError):
-    """业务规则拒绝：数据不存在、状态冲突、越权等。"""
+    """业务规则拒绝：数据不存在、状态冲突等。"""
 
     code: ClassVar[str] = "business.rejected"
     error_type: ClassVar[ErrorType] = "business"
     http_status: ClassVar[int] = 409
     default_hint = "先查询真实数据再操作，不要重复提交"
+
+
+class AccessError(BusinessError):
+    """越权访问：资源存在，但不属于当前调用方。
+
+    单独一个类而不是用 BusinessError：两者对前端的含义不同。409 是「重试也没用，
+    先查数据」，403 是「换个人来」。用 409 表示越权会让用户反复重试一个永远不会成功
+    的请求。继承 BusinessError 是为了让已有的 ``except BusinessError`` 仍然接得住它。
+    """
+
+    code: ClassVar[str] = "business.forbidden"
+    http_status: ClassVar[int] = 403
+    default_hint = "确认会话归属；需要访问他人会话请先获得授权"
 
 
 class InfrastructureError(AppError):
