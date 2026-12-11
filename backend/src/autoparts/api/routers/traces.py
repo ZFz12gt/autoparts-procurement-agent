@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
+from ...agent.sandbox_stats import STATS
 from ..context import AppContextDep
 
 __all__ = ["router"]
@@ -30,3 +31,13 @@ async def list_traces(
     """
     items = await context.traces.alist(session_id=session_id, limit=limit)
     return {"records": items, "total": len(items)}
+
+
+@router.get("/stats/sandbox")
+def sandbox_stats() -> dict[str, Any]:
+    """沙箱指标（进程级累计）。
+
+    这几个数字回答的是 trace 回答不了的问题：「这台机器上沙箱跑了多少次、几次是冷启动、
+    慢在哪里」。``reused`` 长期为 0 而 ``coldStarts`` 一直在涨，就说明预热池没起作用。
+    """
+    return STATS.as_dict()

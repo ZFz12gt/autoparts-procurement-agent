@@ -34,6 +34,7 @@ from langchain_core.tools import BaseTool, tool
 from ..shared.errors import BusinessError, InfrastructureError, ParamError
 from ..shared.log import get_logger
 from .artifacts import ArtifactStore
+from .sandbox_stats import record
 from .workspace import WORKSPACE_DIR
 
 __all__ = [
@@ -314,7 +315,19 @@ class DockerSandbox:
             )
         wants_files = self._collect if collect is None else collect
         async with self._slots:
-            return await self._run_one(code, args, wants_files, mount, workdir)
+            # 一次性容器没有「复用」这回事：每次都冷启动，而这正是它的主要成本
+            with record(reused=False, collect=wants_files) as stats:
+                try:
+                    result = await self._run_one(
+                        code, args, wants_files, mount, workdir
+                    )
+                except Exception:
+                    # 计数后就抛：这里不处理任何异常，只是不能让它漏出指标
+                    stats.failures += 1
+                    raise
+                if not result.ok:
+                    stats.failures += 1
+                return result
 
     async def _run_one(
         self,

@@ -33,6 +33,7 @@ from ..shared.log import get_logger
 from .request_scope import ANONYMOUS, current_user
 from .sandbox import SECCOMP_PROFILE, SandboxResult, check_code, lockdown_args
 from .sandbox import Runner as Runner
+from .sandbox_stats import record
 
 __all__ = ["ContainerState", "PooledContainer", "SandboxPool"]
 
@@ -200,15 +201,37 @@ class SandboxPool:
         checked = check_code(code)
         owner = current_user() if user is None else user
         async with self._slots:
-            container = await self._take(owner)
-            return await self._exec(container, checked, args)
+            container, reused = await self._take(owner)
+            with record(reused=reused, collect=False) as stats:
+                try:
+                    result = await self._exec(container, checked, args)
+                except Exception:
+                    # 计数后就抛：这里不处理任何异常，只是不能让它漏出指标
+                    stats.failures += 1
+                    raise
+                if not result.ok:
+                    stats.failures += 1
+                return result
 
-    async def _take(self, user: str) -> PooledContainer:
+    async def _take(self, user: str) -> tuple[PooledContainer, bool]:
+        """取一个能用的容器，同时告诉调用方这是复用还是新建（指标要区分）。"""
         for container in self._bucket(user):
             if container.usable:
                 container.state = ContainerState.BUSY
-                return container
-        return await self._start(user, claim=True)
+                return container, True
+        if user:
+            # 预热是在启动时做的，那时没有请求上下文，容器只能落进匿名桶。
+            # 不在这里认领的话，每个真实用户仍然要付一次冷启动，而那批预热容器
+            # 会空转到 IDLE_SECONDS 自行退出——「开了预热池反而更慢」。
+            # 认领是安全的：匿名桶里的容器从没执行过任何代码。
+            anonymous = self._bucket(ANONYMOUS)
+            for container in anonymous:
+                if container.usable:
+                    container.state = ContainerState.BUSY
+                    anonymous.remove(container)
+                    self._bucket(user).append(container)
+                    return container, True
+        return await self._start(user, claim=True), False
 
     async def _start(self, user: str, *, claim: bool) -> PooledContainer:
         if self._closed:

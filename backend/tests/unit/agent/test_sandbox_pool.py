@@ -72,7 +72,12 @@ async def test_first_run_starts_a_container_and_the_second_reuses_it() -> None:
 
 
 async def test_warm_prepares_a_container_before_the_first_call() -> None:
-    """预热的意义就是把容器创建挪出用户等待。"""
+    """预热的意义就是把容器创建挪出用户等待。
+
+    断言 ``started`` 不变是关键：预热是在启动时做的，那时没有请求上下文，容器落在
+    匿名桶里；如果接单时不去认领它们，真实用户仍然要等一次冷启动，而那些预热容器
+    会空转一小时——“开了预热池反而更慢”。
+    """
     docker = FakeDocker()
     subject = pool(docker, size=2)
 
@@ -83,6 +88,7 @@ async def test_warm_prepares_a_container_before_the_first_call() -> None:
 
     await subject.run("print(1)")
     assert len(docker.commands("exec")) == 1
+    assert docker.started == 2  # 用的是预热好的那个，没有新起容器
 
 
 async def test_container_flags_are_the_same_lockdown() -> None:
