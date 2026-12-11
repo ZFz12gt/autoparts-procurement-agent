@@ -34,7 +34,7 @@ from langchain_core.tools import BaseTool, tool
 from ..shared.errors import BusinessError, InfrastructureError, ParamError
 from ..shared.log import get_logger
 from .artifacts import ArtifactStore
-from .sandbox_stats import record
+from .sandbox_stats import STATS, record
 from .workspace import WORKSPACE_DIR
 
 __all__ = [
@@ -347,6 +347,8 @@ class DockerSandbox:
             )
             files = _read_files(Path(output_dir), exit_code) if output_dir else ()
         except TimeoutError as exc:
+            # 单独计入 timeouts：失败里混着超时和真错，而这两种的处置完全不同
+            STATS.timeouts += 1
             raise BusinessError(
                 f"沙箱执行超时（{self._timeout} 秒）",
                 hint="检查是否写了死循环；换个更小的计算范围再试",

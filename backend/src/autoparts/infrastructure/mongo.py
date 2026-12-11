@@ -202,6 +202,9 @@ class MongoStores:
     client: MongoClient[dict[str, Any]]
     sessions: MongoConversationStore
     checkpointer: MongoDBSaver
+    #: 库名。必需：``MONGO_URI`` 常常不带库名（例如 ``mongodb://mongo:27017``），
+    #: 这时 ``client.get_database()`` 会抛 ConfigurationError。
+    db_name: str
 
     def close(self) -> None:
         self.client.close()
@@ -232,6 +235,7 @@ def open_mongo(uri: str, db_name: str, *, timeout_ms: int = 3000) -> MongoStores
         client=client,
         sessions=MongoConversationStore(client, db_name),
         checkpointer=MongoDBSaver(client, db_name=db_name),
+        db_name=db_name,
     )
 
 
@@ -241,7 +245,7 @@ def ensure_indexes(stores: MongoStores) -> None:
     记忆的两条索引也在这里建：唯一索引是「同一句话只存一份」的**唯一**保障，
     靠应用层先查再写会在并发下漏掉；时间索引供淘汰与排序。
     """
-    db = stores.client.get_database()
+    db = stores.client[stores.db_name]
     db.checkpoints.create_index([("thread_id", ASCENDING)])
     db[MEMORIES].create_index([("user_id", ASCENDING), ("text", ASCENDING)], unique=True)
     db[MEMORIES].create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])

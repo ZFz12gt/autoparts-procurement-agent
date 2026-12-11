@@ -19,7 +19,7 @@
 | review | 评审结论 | verdict, reason, attempt, criteria[] |
 | approval | 等待人工审批 | approvalId, tool, arguments, reason |
 | interrupt | 等待补充信息 | approvalId, kind, problems[], draft |
-| done | 正常结束 | sessionId, answer, toolCalls, interrupted |
+| done | 正常结束（中断不发，见下） | sessionId, answer, toolCalls |
 | error | 流中断 | code, errorType, message, hint |
 
 兼容性说明（与旧前端对齐，别随手改）：
@@ -27,8 +27,9 @@
   只靠 name 配对，并发时卡片会互相覆盖；
 - ``token`` 带 ``source``，子 Agent 的输出要能和主 Agent 区分开，否则前端无法把它
   挂到「正在运行的委派任务」下面；
-- ``done`` 带 ``interrupted``。停在审批上的回合也会发 done 之外的分支，前端要能区分
-  「结束了」和「等你点」。
+- ``done`` **不带** ``interrupted``：停在审批/补字段上的回合根本不发 done，而是发
+  ``approval``/``interrupt`` 帧后结束流（前端把这两个也当回合终点）。两个都给，
+  就变成「流结束了还来个 done」的歧义。
 
 错误也走事件而不是 HTTP 状态码：流已经开始了，此时改状态码没有意义
 （浏览器只会看到「响应体不合法」）。所以失败必须是一帧结构化的 error。
@@ -172,16 +173,19 @@ def tool_end_event(name: str, output: str, tool_id: str = "") -> str:
     )
 
 
-def done_event(
-    session_id: str, answer: str, tool_calls: int, *, interrupted: bool = False
-) -> str:
+def done_event(session_id: str, answer: str, tool_calls: int) -> str:
+    """正常结束。
+
+    没有 ``interrupted`` 字段：停在审批/补字段上的回合**不发 done**，而是发
+    ``approval`` / ``interrupt`` 帧后直接结束流（前端把这两个也当成回合终点）。
+    两者都要，就会出现「流已经结束又来了一个 done」的歧义。
+    """
     return encode(
         "done",
         {
             "sessionId": session_id,
             "answer": answer,
             "toolCalls": tool_calls,
-            "interrupted": interrupted,
         },
     )
 

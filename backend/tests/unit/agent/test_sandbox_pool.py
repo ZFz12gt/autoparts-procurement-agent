@@ -252,3 +252,16 @@ def test_health_check_can_target_one_user() -> None:
 
     assert asyncio.run(subject.health_check("alice")) == 0
     assert len(subject.snapshot()) == 2
+
+
+async def test_timeout_is_counted_separately_from_failure() -> None:
+    """超时和真错混在一个 failures 里，就没法回答「是不是容器太慢」。"""
+    from autoparts.agent import sandbox_stats
+
+    before = sandbox_stats.STATS.timeouts
+    docker = FakeDocker(fail_at=1)
+
+    with pytest.raises(BusinessError):
+        await pool(docker).run("while True: pass")
+
+    assert sandbox_stats.STATS.timeouts == before + 1

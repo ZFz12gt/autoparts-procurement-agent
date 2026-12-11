@@ -33,7 +33,7 @@ from ..shared.log import get_logger
 from .request_scope import ANONYMOUS, current_user
 from .sandbox import SECCOMP_PROFILE, SandboxResult, check_code, lockdown_args
 from .sandbox import Runner as Runner
-from .sandbox_stats import record
+from .sandbox_stats import STATS, record
 
 __all__ = ["ContainerState", "PooledContainer", "SandboxPool"]
 
@@ -276,6 +276,7 @@ class SandboxPool:
         try:
             exit_code, out, err = await self._runner(argv, code, self._timeout)
         except TimeoutError as exc:
+            STATS.timeouts += 1
             await self._reap(container, "超时")
             raise BusinessError(
                 f"沙箱执行超时（{self._timeout} 秒）",
