@@ -24,6 +24,15 @@ def test_stock_question_reads_inventory() -> None:
     assert step["name"] == "inventory_warning"
 
 
+def test_workspace_write_and_run_are_reachable() -> None:
+    """工作区的两条路也要能被驱动到，不然全链路验收覆盖不到它。"""
+    write = decide("把这段脚本记下来", has_tools=True, after_tool=False)
+    run = decide("跑一下刚才的脚本", has_tools=True, after_tool=False)
+
+    assert (write["name"], write["args"]["name"]) == ("write_workspace_file", "steps/step1.py")
+    assert (run["name"], run["args"]["name"]) == ("run_workspace_file", "steps/step1.py")
+
+
 def test_small_talk_answers_directly() -> None:
     assert decide("你好", has_tools=True, after_tool=False)["kind"] == "text"
 
@@ -86,6 +95,24 @@ def test_earlier_turns_tool_result_does_not_stop_this_turn() -> None:
     body = json.loads(answer(payload))
 
     assert body["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_only_the_last_user_message_decides() -> None:
+    """上一轮说「记下来」，这一轮说「跑一下」：不能还按上一轮的动作来。"""
+    payload = {
+        "messages": [
+            {"role": "user", "content": "把脚本记下来"},
+            {"role": "assistant", "content": "记好了"},
+            {"role": "user", "content": "跑一下刚才的脚本"},
+        ],
+        "tools": [{}],
+    }
+
+    body = json.loads(answer(payload))
+
+    assert body["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == (
+        "run_workspace_file"
+    )
 
 
 def test_chunks_reassemble_to_the_original() -> None:

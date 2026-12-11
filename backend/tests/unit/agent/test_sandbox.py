@@ -431,3 +431,35 @@ async def test_pool_refuses_to_mount(tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match="预热池不支持挂载"):
         await pool.run("print(1)", mount=(tmp_path, "/skill"))
+
+
+# ---------------------------------------------------------------- 工作区与白名单
+
+
+def test_workdir_is_mounted_and_set_as_cwd(tmp_path: Path) -> None:
+    argv = DockerSandbox().argv(workdir=tmp_path)
+
+    assert f"{tmp_path}:/work" in argv
+    assert argv[argv.index("-w") + 1] == "/work"
+
+
+def test_check_code_allows_reading_and_writing_work() -> None:
+    code = "open('/work/notes.md','w').write('x')\nprint(open('/work/notes.md').read())"
+
+    assert check_code(code) == code  # 执行的是原代码，不是检查用的占位符
+
+
+def test_check_code_still_refuses_other_files() -> None:
+    with pytest.raises(ParamError, match=r"只能打开 /work"):
+        check_code("open('/etc/passwd').read()")
+
+
+def test_check_code_refuses_a_computed_path() -> None:
+    """路径是变量拼的就拒：静态检查看不见运行时，宁可让模型写死字面量。"""
+    with pytest.raises(ParamError, match=r"只能打开 /work"):
+        check_code("p = '/work/a.txt'\nopen(p).read()")
+
+
+def test_check_code_refuses_a_lookalike_directory() -> None:
+    with pytest.raises(ParamError, match=r"只能打开 /work"):
+        check_code("open('/workspace/a.txt').read()")

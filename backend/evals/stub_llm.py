@@ -12,6 +12,8 @@ LLM_BASE_URL=http://127.0.0.1:8899 DEEPSEEK_API_KEY=sk-stub \\
 
 | 问题里有 | 动作 |
 | --- | --- |
+| 记下来 / 保存脚本 | 调 ``write_workspace_file``（写进跨轮工作区） |
+| 跑一下 / 运行脚本 | 调 ``run_workspace_file``（在沙箱里跑那个文件） |
 | 下单 / 采购单 | 调 ``order_create``（走审批） |
 | 预警 / 库存 | 调 ``inventory_warning`` |
 | 其它 | 直接回答 |
@@ -41,6 +43,18 @@ def decide(text: str, *, has_tools: bool, after_tool: bool) -> dict[str, Any]:
         return {"kind": "text", "text": "已按工具返回的结果整理完毕。"}
     if not has_tools:
         return {"kind": "text", "text": "当前没有可用工具，只能给你一般性建议。"}
+    if re.search("记下来|保存脚本", text):
+        return {
+            "kind": "tool",
+            "name": "write_workspace_file",
+            "args": {"name": "steps/step1.py", "content": "print(6 * 7)"},
+        }
+    if re.search("跑一下|运行脚本", text):
+        return {
+            "kind": "tool",
+            "name": "run_workspace_file",
+            "args": {"name": "steps/step1.py"},
+        }
     if re.search("下单|采购单", text):
         return {
             "kind": "tool",
@@ -104,8 +118,15 @@ def _decide_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
     after_tool = any(
         item.get("role") == "tool" for item in messages[last_user + 1 :]
     )
-    text = " ".join(
-        _text_of(item) for item in messages if item.get("role") == "user"
+    # 只看最后一条用户消息：把整段历史拼起来的话，上一轮的「记下来」会一直压着
+    # 这一轮的「跑一下」——真机第二轮就撞上了。
+    text = next(
+        (
+            _text_of(item)
+            for item in reversed(messages)
+            if item.get("role") == "user"
+        ),
+        "",
     )
     return decide(text, has_tools=bool(payload.get("tools")), after_tool=after_tool)
 

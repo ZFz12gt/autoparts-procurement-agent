@@ -34,6 +34,7 @@ from langchain_core.tools import BaseTool, tool
 from ..shared.errors import BusinessError, InfrastructureError, ParamError
 from ..shared.log import get_logger
 from .artifacts import ArtifactStore
+from .workspace import WORKSPACE_DIR
 
 __all__ = [
     "FORBIDDEN_PATTERNS",
@@ -57,13 +58,17 @@ MAX_CODE = 4000
 #: 输出上限：超出部分截断，并明确告诉模型「后面还有」。
 MAX_OUTPUT = 2000
 
+#: 允许的文件操作：只认 ``/work``（跨轮工作区）下的字面量路径。
+#: 写死字面量是为了让检查可以在**不看运行时**的情况下判断——变量拼出来的路径就拒。
+_WORK_OPEN = re.compile(r"""open\(\s*(['"])(/work/[^'"]*)\1""")
+
 #: 静态检查。写成 (正则, 人话原因) —— 报错要能让模型知道怎么改。
 FORBIDDEN_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bimport\s+(os|sys|sysconfig|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
      "不能 import 系统/网络/文件相关的模块"),
     (r"\bfrom\s+(os|sys|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
      "不能 import 系统/网络/文件相关的模块"),
-    (r"\b(open|exec|eval|compile|__import__)\s*\(", "不能读写文件或动态执行代码"),
+    (r"\b(exec|eval|compile|__import__)\s*\(", "不能动态执行代码"),
     (r"__\w+__", "不能访问双下划线属性（Python 内部机制）"),
     (r"\b(urllib|requests|httpx|http\.client)\b", "不能发网络请求"),
 )
@@ -120,8 +125,19 @@ def check_code(code: str) -> str:
             f"代码太长（{len(cleaned)} 字符）",
             hint=f"压到 {MAX_CODE} 字符以内；只做这次计算需要的事",
         )
+    # 先把合法的 /work 读写摘掉，再看剩下的有没有碰文件：不摘的话下面那条 open 规则
+    # 会把「按提示写工作区」也拦下来，模型会以为工作区不可用。
+    # 占位符不能含 "open(" 也不能是 dunder（那两条规则会误伤它自己）
+    rest = _WORK_OPEN.sub("_work_read_()", cleaned)
+    if "open(" in rest:
+        raise ParamError(
+            "只能打开 /work 下的文件",
+            hint="需要跨轮保留的文件放 /work（如 open('/work/step.py')），"
+            "一次性草稿放 /tmp，要交给用户的产物写 /output",
+        )
+    # 注意：只拿 rest 做检查，**执行用的仍然是原代码**——占位符是给正则看的。
     for pattern, reason in FORBIDDEN_PATTERNS:
-        if re.search(pattern, cleaned):
+        if re.search(pattern, rest):
             raise ParamError(
                 f"这段代码被拒绝：{reason}",
                 hint="只用 math / statistics / json / decimal / datetime 这些纯计算模块，"
@@ -165,6 +181,10 @@ class CodeRunner(Protocol):
     @property
     def supports_files(self) -> bool: ...
 
+    #: 能不能挂跨轮工作区（/work）。挂载只能发生在容器启动时，池子做不到。
+    @property
+    def supports_workdir(self) -> bool: ...
+
     async def run(
         self,
         code: str,
@@ -173,6 +193,7 @@ class CodeRunner(Protocol):
         network: bool = False,
         collect: bool | None = None,
         mount: tuple[Path, str] | None = None,
+        workdir: Path | None = None,
     ) -> SandboxResult: ...
 
 
@@ -239,11 +260,16 @@ class DockerSandbox:
     def supports_files(self) -> bool:
         return self._collect
 
+    @property
+    def supports_workdir(self) -> bool:
+        return True
+
     def argv(
         self,
         *args: str,
         output_dir: str | None = None,
         mount: tuple[Path, str] | None = None,
+        workdir: Path | None = None,
     ) -> list[str]:
         """容器启动命令。``output_dir`` 给定时把宿主目录挂到 /output——产物通道。
 
@@ -258,9 +284,14 @@ class DockerSandbox:
             # 只读挂载：技能脚本要读自己目录里的数据文件，但绝不能写回去
             host, target = mount
             volumes.extend(["-v", f"{host}:{target}:ro"])
+        if workdir is not None:
+            # 可写工作区：整块挂 /work 并把它设为工作目录。根文件系统仍然只读，
+            # 可写的只有这一块——隔离强度不变，持久化的范围也说得很清楚。
+            volumes.extend(["-v", f"{workdir}:{WORKSPACE_DIR}"])
         return [
             "docker", "run", "--rm", "--interactive",
             *volumes,
+            *(["-w", WORKSPACE_DIR] if workdir is not None else []),
             *lockdown_args(network=self._network, seccomp=self._seccomp),
             self._image, "python", "-", *args,
         ]
@@ -273,6 +304,7 @@ class DockerSandbox:
         network: bool = False,
         collect: bool | None = None,
         mount: tuple[Path, str] | None = None,
+        workdir: Path | None = None,
     ) -> SandboxResult:
         if network and not self._network:
             # 网络是构造期决定的：想联网就得建一个带网络的执行器，不能在这里临时放开
@@ -282,7 +314,7 @@ class DockerSandbox:
             )
         wants_files = self._collect if collect is None else collect
         async with self._slots:
-            return await self._run_one(code, args, wants_files, mount)
+            return await self._run_one(code, args, wants_files, mount, workdir)
 
     async def _run_one(
         self,
@@ -290,12 +322,15 @@ class DockerSandbox:
         args: Sequence[str],
         collect: bool,
         mount: tuple[Path, str] | None = None,
+        workdir: Path | None = None,
     ) -> SandboxResult:
         """执行一次。``collect`` 时多挂一个宿主目录并读回里面的文件。"""
         output_dir = tempfile.mkdtemp(prefix="autoparts-out-") if collect else None
         try:
             exit_code, out, err = await self._runner(
-                self.argv(*args, output_dir=output_dir, mount=mount), code, self._timeout
+                self.argv(*args, output_dir=output_dir, mount=mount, workdir=workdir),
+                code,
+                self._timeout,
             )
             files = _read_files(Path(output_dir), exit_code) if output_dir else ()
         except TimeoutError as exc:
@@ -346,7 +381,12 @@ def _read_files(directory: Path, exit_code: int) -> tuple[SandboxFile, ...]:
     return tuple(found)
 
 
-def sandbox_tool(sandbox: CodeRunner, *, artifacts: ArtifactStore | None = None) -> BaseTool:
+def sandbox_tool(
+    sandbox: CodeRunner,
+    *,
+    artifacts: ArtifactStore | None = None,
+    workspace_dir: Callable[[], Path] | None = None,
+) -> BaseTool:
     """造一个 run_python 工具。只在显式开启沙箱时注册。
 
     给了 ``artifacts`` 就把容器 /tmp 里的产物收进产物库：模型在沙箱里写出的 CSV/图，
@@ -361,11 +401,21 @@ def sandbox_tool(sandbox: CodeRunner, *, artifacts: ArtifactStore | None = None)
         不能联网、不能 import 系统模块；结果用 print 输出。
         需要给用户一个文件时写到 /output 下（如 /output/result.csv），它会被自动收进产物库；
         /tmp 是一次性草稿，容器退出即丢。
+        /work 是跨轮保留的工作区：用 write_workspace_file 写进去的脚本，
+        下次 run_python 还在，可以 exec(open('/work/steps/step1.py').read())。
         """
         checked = check_code(code)
         # 池子的容器是复用的，取不了文件：那种情况下 run_python 就只回文本
         wants_files = artifacts is not None and sandbox.supports_files
-        result = await sandbox.run(checked, collect=wants_files)
+        result = await sandbox.run(
+            checked,
+            collect=wants_files,
+            workdir=(
+                workspace_dir()
+                if workspace_dir is not None and sandbox.supports_workdir
+                else None
+            ),
+        )
         if not result.ok:
             raise BusinessError(
                 f"代码执行失败（退出码 {result.exit_code}）",

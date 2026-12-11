@@ -99,6 +99,11 @@ class SandboxPool:
         self._closed = False
 
     @property
+    def supports_workdir(self) -> bool:
+        """池子的容器起好了就不会再重启，/work 挂不进去。"""
+        return False
+
+    @property
     def supports_files(self) -> bool:
         """复用的容器不能取回产物：那会把它变成一次性容器，池子就没意义了。"""
         return False
@@ -166,8 +171,15 @@ class SandboxPool:
         network: bool = False,
         collect: bool | None = None,
         mount: tuple[Path, str] | None = None,
+        workdir: Path | None = None,
         user: str | None = None,
     ) -> SandboxResult:
+        if workdir is not None:
+            # 池子的容器起好了就不再重启，/work 挂不进去
+            raise InfrastructureError(
+                "预热池不支持工作区",
+                hint="需要跨轮改文件的场景用一次性容器（run_python 默认就是）",
+            )
         if mount is not None:
             # 复用的容器不重新启动，挂载加不进去；技能脚本因此走独立容器
             raise InfrastructureError(

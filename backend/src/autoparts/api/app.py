@@ -51,6 +51,8 @@ from ..agent.skills import SkillRun, index_prompt, load_skills, skill_tools
 from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
+from ..agent.workspace import Workspace, create_workspace
+from ..agent.workspace_tools import workspace_dir_for, workspace_tools
 from ..infrastructure.mongo import MongoStores, open_mongo
 from ..settings import Settings, get_settings
 from ..shared.errors import ConfigError, InfrastructureError
@@ -200,8 +202,9 @@ def create_app(
     store: ConversationStore | AsyncConversationStore | None = None,
     settings: Settings | None = None,
     model: BaseChatModel | None = None,
+    workspace: Workspace | None = None,
 ) -> FastAPI:
-    """装配应用。四个参数都可注入，默认按配置取（生产路径）。
+    """装配应用。参数都可注入，默认按配置取（生产路径）。
 
     ``model`` 是给测试用的：真模型要联网要密钥，而这里要验的是「流怎么走」。
     """
@@ -233,6 +236,12 @@ def create_app(
             memory = InMemoryMemoryStore()
             # 产物（生成的文件）：跟着进程走，重启即失效，同会话存储一个道理
             artifacts = InMemoryArtifactStore()
+            # 沙箱工作区：按用户分目录、跨轮保留的草稿区（进程退出即删）
+            work_area = workspace or create_workspace()
+            if workspace is None:
+                # 只关自己建的：注入进来的（测试/上层管理）由调用方管生命周期，
+                # 这里顺手删掉会让调用方手里那份凭空消失
+                stack.callback(work_area.close)
             tools = await open_tools_or_empty(stack, source)
             # Agent 只装配一次：图（graph）的编译不便宜，而且它本身是不可变的，
             # 按请求重画一张图纯属浪费。
@@ -260,7 +269,21 @@ def create_app(
                 extras.extend(skill_tools(skills, runner=_skill_runner(resolved, sandbox)))
             if sandbox is not None:
                 # 默认关闭的能力：开启后模型才能跑代码做精确计算
-                extras.append(sandbox_tool(sandbox, artifacts=artifacts))
+                extras.append(
+                    sandbox_tool(
+                        sandbox,
+                        artifacts=artifacts,
+                        workspace_dir=lambda: workspace_dir_for(work_area),
+                    )
+                )
+                # 工作区：跨轮改脚本要靠它，不然每轮都只能一次给全。
+                # 预热池挂不了 /work，就只给读写三个工具（run_workspace_file 不注册）。
+                runner = (
+                    (lambda code, where: sandbox.run(code, workdir=where))
+                    if sandbox.supports_workdir
+                    else None
+                )
+                extras.extend(workspace_tools(work_area, run=runner))
                 # 产出物要能被再次引用：模型得知道「刚才那个文件」叫什么
                 extras.extend(sandbox_file_tools(artifacts))
                 if isinstance(sandbox, SandboxPool):

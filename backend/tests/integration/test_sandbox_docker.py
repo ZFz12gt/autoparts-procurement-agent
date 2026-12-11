@@ -273,3 +273,46 @@ async def test_a_skill_script_can_read_its_data_file(tmp_path: Path) -> None:
 
     payload = json.loads(output)
     assert payload["data"]["output"].strip() == "12"
+
+
+async def test_a_script_can_be_written_then_run_from_the_workspace(tmp_path: Path) -> None:
+    """跨轮改脚本：写文件 → 跑 → 改一行 → 再跑。容器一次性，文件留在宿主工作区。"""
+    from autoparts.agent.workspace import Workspace
+    from autoparts.agent.workspace_tools import workspace_tools
+
+    workspace = Workspace(tmp_path)
+    box = _sandbox()
+    tools = {
+        item.name: item
+        for item in workspace_tools(
+            workspace, run=lambda code, where: box.run(code, workdir=where)
+        )
+    }
+
+    await tools["write_workspace_file"].ainvoke(
+        {"name": "steps/step1.py", "content": "print(6 * 7)"}
+    )
+    assert "42" in await tools["run_workspace_file"].ainvoke({"name": "steps/step1.py"})
+
+    # 第二轮是新的容器，但工作区还在：改一行再跑，还是同一份文件
+    await tools["write_workspace_file"].ainvoke(
+        {"name": "steps/step1.py", "content": "print(7 * 7)"}
+    )
+    assert "49" in await tools["run_workspace_file"].ainvoke({"name": "steps/step1.py"})
+
+
+async def test_code_in_the_workspace_can_write_back(tmp_path: Path) -> None:
+    """容器里能往 /work 写：这块挂载可写，其余仍然是只读。"""
+    from autoparts.agent.sandbox import sandbox_tool
+    from autoparts.agent.workspace import Workspace
+    from autoparts.agent.workspace_tools import workspace_tools
+
+    workspace = Workspace(tmp_path)
+    tools = {item.name: item for item in workspace_tools(workspace)}
+
+    await sandbox_tool(_sandbox(), workspace_dir=lambda: workspace.of("")).ainvoke(
+        {"code": "open('/work/out.txt','w').write('来自容器')"}
+    )
+
+    payload = json.loads(await tools["read_workspace_file"].ainvoke({"name": "out.txt"}))
+    assert payload["data"]["content"] == "来自容器"

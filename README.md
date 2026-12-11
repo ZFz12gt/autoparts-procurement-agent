@@ -20,6 +20,7 @@
 | 子 Agent | 多步统计交给只读分析子 Agent，上下文只回一段结论 |
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only --cap-drop ALL` + 自定义 seccomp 允许表的容器里算数，不降级到宿主执行 |
+| 沙箱工作区 | 按用户分目录的跨轮草稿区，挂到容器 `/work`：模型可以「写脚本 → 跑 → 改一行 → 再跑」，容器仍然一次性 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
 | 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) |
 | 评测 | 业务 18 条 + 边界 18 条、记忆召回、技能渐进披露、trace 汇总四套；见 [backend/evals/README.md](backend/evals/README.md) |
