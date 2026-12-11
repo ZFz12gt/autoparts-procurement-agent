@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from ...agent.harness.limits import escalate
 from ...agent.harness.router import route_async
 from ...agent.harness.tool_errors import track_failures
+from ...agent.request_scope import use_user
 from ...agent.tracing import TraceRecorder
 from ...shared.errors import AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
@@ -98,7 +99,7 @@ async def chat(payload: ChatRequest, context: AppContextDep) -> StreamingRespons
         )
     history = list(current.messages)
     return StreamingResponse(
-        _turn(context, current.id, payload.message.strip(), history),
+        _turn(context, current.id, payload.message.strip(), history, user_id=current.user_id),
         media_type="text/event-stream",
         headers=STREAM_HEADERS,
     )
@@ -156,6 +157,20 @@ class TurnState:
 
 
 async def _turn(
+    context: AppContext,
+    session_id: str,
+    message: str,
+    history: list[Any],
+    *,
+    user_id: str | None = None,
+) -> AsyncIterator[str]:
+    # 沙箱按用户分桶，工具只读 ContextVar——模型改不了自己的身份
+    with use_user(user_id):
+        async for frame in _turn_locked(context, session_id, message, history):
+            yield frame
+
+
+async def _turn_locked(
     context: AppContext,
     session_id: str,
     message: str,
@@ -240,9 +255,19 @@ async def _turn(
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
-async def _resume(context: AppContext, session_id: str, decision: str) -> AsyncIterator[str]:
+async def _resume(
+    context: AppContext, session_id: str, decision: str, *, user_id: str | None = None
+) -> AsyncIterator[str]:
     """从断点继续。恢复后**不再评审**：这一轮的主体已经在审批前跑完了，
     再打回会变成「批了又重做」，与用户的确认动作冲突。"""
+    with use_user(user_id):
+        async for frame in _resume_locked(context, session_id, decision):
+            yield frame
+
+
+async def _resume_locked(
+    context: AppContext, session_id: str, decision: str
+) -> AsyncIterator[str]:
     yield start_event(session_id)
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=f"[审批恢复：{decision}]")

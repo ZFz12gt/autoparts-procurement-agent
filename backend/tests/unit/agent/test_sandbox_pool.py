@@ -79,7 +79,7 @@ async def test_warm_prepares_a_container_before_the_first_call() -> None:
     await subject.warm()
 
     assert docker.started == 2
-    assert subject.idle == 2
+    assert subject.idle() == 2
 
     await subject.run("print(1)")
     assert len(docker.commands("exec")) == 1
@@ -170,3 +170,79 @@ async def test_ok_result_is_returned_as_is() -> None:
 
     assert result.ok
     assert result.stdout == "echo:print(1)"
+
+
+# ---------------------------------------------------------------- 按用户隔离
+
+
+async def test_each_user_gets_its_own_container() -> None:
+    """复用的容器 /tmp 里会留残留：技能脚本能读文件，所以不同用户不共用容器。"""
+    docker = FakeDocker()
+    subject = pool(docker)
+
+    await subject.run("print(1)", user="alice")
+    await subject.run("print(2)", user="bob")
+
+    assert docker.started == 2
+    assert [container.name for container in subject.snapshot()] == [
+        "autoparts-sandbox-u{}".format(abs(hash("alice")) % 1000) + "-1",
+        "autoparts-sandbox-u{}".format(abs(hash("bob")) % 1000) + "-2",
+    ]
+
+
+async def test_the_same_user_reuses_its_container() -> None:
+    docker = FakeDocker()
+    subject = pool(docker)
+
+    await subject.run("print(1)", user="alice")
+    await subject.run("print(2)", user="alice")
+
+    assert docker.started == 1
+    assert docker.execs == 2
+
+
+async def test_user_comes_from_the_request_scope_by_default() -> None:
+    from autoparts.agent.request_scope import use_user
+
+    docker = FakeDocker()
+    subject = pool(docker)
+
+    with use_user("alice"):
+        await subject.run("print(1)")
+    with use_user("alice"):
+        await subject.run("print(2)")
+    with use_user("bob"):
+        await subject.run("print(3)")
+
+    assert docker.started == 2  # alice 一个、bob 一个
+
+
+async def test_anonymous_runs_share_one_bucket() -> None:
+    docker = FakeDocker()
+    subject = pool(docker)
+
+    await subject.run("print(1)")
+    await subject.run("print(2)")
+
+    assert docker.started == 1
+
+
+def test_scope_is_restored_after_the_request() -> None:
+    """漏恢复会让下一个请求顶着别人的身份跑。"""
+    from autoparts.agent.request_scope import current_user, use_user
+
+    with use_user("alice"):
+        assert current_user() == "alice"
+    assert current_user() == ""
+
+
+def test_health_check_can_target_one_user() -> None:
+    import asyncio
+
+    docker = FakeDocker()
+    subject = pool(docker)
+    asyncio.run(subject.run("print(1)", user="alice"))
+    asyncio.run(subject.run("print(2)", user="bob"))
+
+    assert asyncio.run(subject.health_check("alice")) == 0
+    assert len(subject.snapshot()) == 2

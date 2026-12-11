@@ -29,6 +29,7 @@ from enum import StrEnum
 
 from ..shared.errors import BusinessError, InfrastructureError
 from ..shared.log import get_logger
+from .request_scope import ANONYMOUS, current_user
 from .sandbox import Runner as Runner
 from .sandbox import SandboxResult, check_code, lockdown_args
 
@@ -87,7 +88,9 @@ class SandboxPool:
         self._size = max(size, 1)
         self._max_uses = max(max_uses, 1)
         self._prefix = name_prefix
-        self._containers: list[PooledContainer] = []
+        # 按用户分桶：复用的 /tmp 里的残留可能被技能脚本读到（模型代码被白名单挡了，
+        # 技能脚本没有），所以不同用户不共用容器。
+        self._by_user: dict[str, list[PooledContainer]] = {}
         self._slots = asyncio.Semaphore(self._size)
         self._counter = 0
         self._closed = False
@@ -100,33 +103,36 @@ class SandboxPool:
     # ------------------------------------------------------------ 观测
 
     def snapshot(self) -> list[PooledContainer]:
-        """当前池子的状态。给测试和排障用，不参与调度。"""
-        return list(self._containers)
+        """当前池子的状态（所有用户）。给测试和排障用，不参与调度。"""
+        return [item for bucket in self._by_user.values() for item in bucket]
 
-    @property
     def idle(self) -> int:
-        return sum(1 for container in self._containers if container.usable)
+        return sum(1 for container in self.snapshot() if container.usable)
+
+    def _bucket(self, user: str) -> list[PooledContainer]:
+        return self._by_user.setdefault(user, [])
 
     # ------------------------------------------------------------ 生命周期
 
-    async def warm(self) -> None:
+    async def warm(self, user: str = ANONYMOUS) -> None:
         """预起容器。应用启动时调；起不来只记日志，不影响主流程。"""
         for _ in range(self._size):
             try:
-                await self._start(claim=False)
+                await self._start(user, claim=False)
             except (InfrastructureError, BusinessError) as exc:
                 logger.warning("预热沙箱容器失败：%s", exc.message)
             except OSError as exc:
                 logger.warning("预热沙箱容器失败：%s", exc)
 
-    async def health_check(self) -> int:
+    async def health_check(self, user: str | None = None) -> int:
         """探活每个容器，坏的销毁。返回销毁了几个。
 
         docker daemon 卡住时，容器看起来还在（`ps` 有它），但 `exec` 会一直超时。
         与其等用户撞上，不如每 30 秒自己探一次——探活成本是一次 `exec true`。
         """
         broken = 0
-        for container in list(self._containers):
+        targets = self._bucket(user) if user is not None else self.snapshot()
+        for container in list(targets):
             try:
                 code, _, _ = await self._runner(
                     ["docker", "exec", container.name, "true"], "", self._timeout
@@ -143,9 +149,9 @@ class SandboxPool:
     async def close(self) -> None:
         """销毁全部容器。进程退出、容器重启前调用。"""
         self._closed = True
-        for container in self._containers:
+        for container in self.snapshot():
             await self._destroy(container)
-        self._containers.clear()
+        self._by_user.clear()
 
     # ------------------------------------------------------------ 执行
 
@@ -156,6 +162,7 @@ class SandboxPool:
         args: Sequence[str] = (),
         network: bool = False,
         collect: bool | None = None,
+        user: str | None = None,
     ) -> SandboxResult:
         if collect:
             # 池子里的容器是复用的：取文件会把它变成一次性容器，那就不是池子了
@@ -169,26 +176,28 @@ class SandboxPool:
                 hint="需要联网的技能用独立容器执行",
             )
         checked = check_code(code)
+        owner = current_user() if user is None else user
         async with self._slots:
-            container = await self._take()
+            container = await self._take(owner)
             return await self._exec(container, checked, args)
 
-    async def _take(self) -> PooledContainer:
-        for container in self._containers:
+    async def _take(self, user: str) -> PooledContainer:
+        for container in self._bucket(user):
             if container.usable:
                 container.state = ContainerState.BUSY
                 return container
-        return await self._start(claim=True)
+        return await self._start(user, claim=True)
 
-    async def _start(self, *, claim: bool) -> PooledContainer:
+    async def _start(self, user: str, *, claim: bool) -> PooledContainer:
         if self._closed:
             raise InfrastructureError(
                 "沙箱池已关闭", hint="这是服务停止中的状态；重启服务后再试"
             )
         self._counter += 1
-        container = PooledContainer(name=f"{self._prefix}-{self._counter}")
-        # 先登记再启动：启动失败时它还在列表里，能被 _reap 清掉，不会漏一个容器
-        self._containers.append(container)
+        suffix = f"-u{abs(hash(user)) % 1000}" if user else ""
+        container = PooledContainer(name=f"{self._prefix}{suffix}-{self._counter}")
+        # 先登记再启动：启动失败时它还在桶里，能被 _reap 清掉，不会漏一个容器
+        self._bucket(user).append(container)
         argv = [
             "docker", "run", "--detach", "--rm", "--name", container.name,
             *lockdown_args(), self._image, "sleep", str(IDLE_SECONDS),
@@ -197,7 +206,7 @@ class SandboxPool:
             code_, out, err = await self._runner(argv, "", self._timeout * 2)
         except FileNotFoundError as exc:
             container.state = ContainerState.BROKEN
-            self._containers.remove(container)
+            self._discard(container)
             raise InfrastructureError(
                 "沙箱不可用：本机没有 docker",
                 hint="不降级到直接执行代码（那等于把宿主交出去）；改用工具数据或手工估算，"
@@ -206,7 +215,7 @@ class SandboxPool:
         if code_ != 0:
             container.state = ContainerState.BROKEN
             container.last_error = (err or out).strip()[:300]
-            self._containers.remove(container)
+            self._discard(container)
             raise InfrastructureError(
                 f"沙箱容器启动失败（退出码 {code_}）",
                 hint=f"看 docker 输出：{container.last_error or '（无输出）'}",
@@ -254,8 +263,15 @@ class SandboxPool:
         container.last_error = reason
         logger.info("回收沙箱容器 %s：%s", container.name, reason)
         await self._destroy(container)
-        if container in self._containers:
-            self._containers.remove(container)
+        self._discard(container)
+
+    def _discard(self, container: PooledContainer) -> None:
+        """从所有桶里摘掉它。用 remove 而非按用户索引：空桶要顺手清掉，免得越攒越多。"""
+        for user, bucket in list(self._by_user.items()):
+            if container in bucket:
+                bucket.remove(container)
+            if not bucket:
+                self._by_user.pop(user, None)
 
     async def _destroy(self, container: PooledContainer) -> None:
         try:
