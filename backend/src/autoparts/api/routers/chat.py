@@ -41,7 +41,7 @@ from ...agent.harness.router import route_async
 from ...agent.harness.tool_errors import track_failures
 from ...agent.request_scope import use_user
 from ...agent.subagents import DELEGATE_TOOL
-from ...agent.tracing import TraceRecorder
+from ...agent.tracing import ToolSpan, TraceRecorder
 from ...sessions import DisplayMessage, DisplayToolCall
 from ...shared.errors import AccessError, AppError, BusinessError, InfrastructureError
 from ...shared.log import get_logger
@@ -383,14 +383,17 @@ async def _turn_locked(
             )
             if outcome.passed:
                 break
-            if _wrote_data(trace):
-                # 写操作已经落库，再跑一遍会把 order_create / inventory_outbound
-                # 重新执行一次（审批只拦得住第一次：重跑时参数已经不是模型新生成的）。
+            if _not_replayable(trace):
+                # 这一轮已经产生了「重跑一遍会重复劳动」的副作用：
+                # - 写操作已落库，重跑会把 order_create / inventory_outbound 再执行一次
+                #   （审批只拦得住第一次：重跑时参数已经不是模型新生成的）；
+                # - 委派过子 Agent，子图的工具记录不会完整回到主图，看不出来它做过什么，
+                #   重放等于把整段分析再做一遍。
                 # 这类回合只评审一次，结论作为提醒交给用户，不再重跑。
                 logger.warning(
-                    "评审未通过但本轮已写入数据，不再重跑：%s（%s）",
+                    "评审未通过但本轮已写库或已委派，不再重跑：%s（%s）",
                     outcome.reason,
-                    [span.name for span in trace.tools if is_write_tool(span.name)],
+                    [span.name for span in trace.tools if _replay_unsafe(span)],
                 )
                 break
             # 带着评审意见重跑：把上一轮的回答留在历史里，模型才知道要改什么
@@ -704,10 +707,16 @@ def _is_substantive(frame: str) -> bool:
     return frame != "reset"
 
 
-def _wrote_data(trace: TraceRecorder) -> bool:
-    """本轮是不是已经把数据写进 ERP 了。成功的写工具才计数：
-    失败的写操作没产生副作用，打回重跑是安全的。"""
-    return any(span.ok and is_write_tool(span.name) for span in trace.tools)
+def _replay_unsafe(span: ToolSpan) -> bool:
+    """这一次工具调用重跑会重复劳动吗？失败的调用没产生副作用，重跑是安全的。"""
+    if not span.ok:
+        return False
+    return is_write_tool(span.name) or span.name == DELEGATE_TOOL
+
+
+def _not_replayable(trace: TraceRecorder) -> bool:
+    """本轮的任一次调用是否已经产生了「重跑会重复」的副作用。"""
+    return any(_replay_unsafe(span) for span in trace.tools)
 
 
 def _error_type_of(preview: str) -> str | None:

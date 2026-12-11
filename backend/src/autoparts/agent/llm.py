@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from langchain_core.language_models import BaseChatModel
 from langchain_deepseek import ChatDeepSeek
 
@@ -50,6 +52,14 @@ def get_tool_model(settings: Settings | None = None) -> BaseChatModel:
     return build_chat_model(TOOL_PROFILE, settings)
 
 
-def get_thinking_model(settings: Settings | None = None) -> BaseChatModel:
-    """评审/分析用的模型（不绑工具，单次调用）。"""
-    return build_chat_model(THINKING_PROFILE, settings)
+def get_thinking_model(
+    settings: Settings | None = None, *, model: str | None = None
+) -> BaseChatModel:
+    """评审/分析用的模型（不绑工具，单次调用）。
+
+    ``model`` 来自 ``harness.yaml: review.model``：评审是一次性的打分调用，没有必须
+    用推理模型的理由，换成便宜的对话模型是实打实的省钱。其余参数（温度、max_tokens、
+    不绑工具）跟随 THINKING_PROFILE——只换模型名，不换调用姿态。
+    """
+    profile = THINKING_PROFILE if not model else replace(THINKING_PROFILE, model=model)
+    return build_chat_model(profile, settings)

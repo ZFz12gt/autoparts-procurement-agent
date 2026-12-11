@@ -28,6 +28,7 @@ from .phases import PHASE_LABELS, PHASE_ORDER, Phase
 
 __all__ = [
     "DEFAULT_CONFIG",
+    "DEFAULT_TRIGGER_KEYWORDS",
     "HarnessConfig",
     "ReviewPolicy",
     "TaskType",
@@ -54,9 +55,25 @@ class TaskType(StrEnum):
 DEFAULT_RUBRIC = """\
 1. 完整回答用户的问题，未遗漏关键信息
 2. 涉及业务事实时必须有真实工具证据；概念说明不强制调用 ERP
-3. 金额保留两位小数，日期用 yyyy-MM-dd
-4. 结论有依据，建议仅在用户要求时给出
+3. 输出用 Markdown；列表数据用表格（前端按 Markdown 渲染）
+4. 金额保留两位小数，日期用 yyyy-MM-dd
+5. 结论有依据，建议仅在用户要求时给出
 """
+
+
+#: 触发评审的关键词。命中任意一个就要评审。
+#:
+#: 为什么要这张表：任务类型词表只能盖住「库存/供应商/订单/分析」这四类，而真正需要
+#: 回头看一眼的还有「生成报告」「导出文件」「安装脚本」这些落在 DEFAULT 里的动作。
+#: 只看长度阈值不够——「统计库存预警」只有六个字，恰好低于阈值，就这么白白跳过评审。
+DEFAULT_TRIGGER_KEYWORDS: tuple[str, ...] = (
+    "查询", "搜索", "获取", "列出", "统计", "分析", "对比", "比较", "评估",
+    "报表", "报告", "图表", "下单", "采购", "订单", "审批", "创建", "修改", "删除",
+    "库存", "入库", "出库", "盘点", "预警", "供应商", "供货", "价格", "报价",
+    "生成", "导出", "下载", "上传", "安装", "配置", "执行", "调用", "脚本", "代码",
+    "文件", "批量", "验证", "检查", "审查", "复核", "评审", "验收", "完整", "详细",
+    "请帮我做",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,9 +82,17 @@ class ReviewPolicy:
 
     mode: ReviewMode = "auto"
     strategy: ReviewStrategy = "hybrid"
+    #: grader 的超时。评审挂在这里就是挂，但不能拖住用户。
     timeout_seconds: float = 8.0
+    #: 分类器的超时。它比 grader 急：多等一秒只是让「要不要评审」晚一点知道，
+    #: 而用户在等第一帧。所以两个值分开配。
+    router_timeout_seconds: float = 8.0
     max_iterations: int = 3
     min_length: int = 50
+    #: grader 用的模型名（不写＝THINKING_PROFILE 的默认）。评审是单次调用，
+    #: 没有必须用推理模型的理由：换成便宜的对话模型能省钱不少。
+    model: str | None = None
+    trigger_keywords: tuple[str, ...] = DEFAULT_TRIGGER_KEYWORDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +273,12 @@ def _parse_review(value: object) -> tuple[ReviewPolicy, list[str]]:
     if timeout is not None and not 0.5 <= timeout <= 60:
         problems.append(f"review.timeout_seconds 必须在 0.5~60 之间，收到 {timeout}")
 
+    router_timeout = _number(
+        value.get("router_timeout_seconds", 8), "review.router_timeout_seconds", problems
+    )
+    if router_timeout is not None and not 0.5 <= router_timeout <= 60:
+        problems.append(f"review.router_timeout_seconds 必须在 0.5~60 之间，收到 {router_timeout}")
+
     iterations = _integer(value.get("max_iterations", 3), "review.max_iterations", problems)
     if iterations is not None and not 1 <= iterations <= 5:
         problems.append(f"review.max_iterations 必须在 1~5 之间，收到 {iterations}")
@@ -256,15 +287,46 @@ def _parse_review(value: object) -> tuple[ReviewPolicy, list[str]]:
     if min_length is not None and min_length < 0:
         problems.append(f"review.min_length 不能为负，收到 {min_length}")
 
+    # 写错的模型名拦不住（要到打分时才会 404），但空字符串/非字符串一定拦：
+    # 它只会让 grader 莫名地不说话。
+    raw_model = value.get("model")
+    model: str | None = None
+    if raw_model is not None:
+        if not isinstance(raw_model, str) or not raw_model.strip():
+            problems.append(f"review.model 必须是模型名或 null，收到 {raw_model!r}")
+        else:
+            model = raw_model.strip()
+
+    trigger_keywords = _parse_trigger_keywords(value.get("trigger_keywords"), problems)
+
     if problems:
         return DEFAULT_CONFIG.review, problems
     return ReviewPolicy(
         mode=mode,  # type: ignore[arg-type]
         strategy=strategy,  # type: ignore[arg-type]
         timeout_seconds=float(timeout if timeout is not None else 8.0),
+        router_timeout_seconds=float(router_timeout if router_timeout is not None else 8.0),
         max_iterations=int(iterations if iterations is not None else 3),
         min_length=int(min_length if min_length is not None else 50),
+        model=model,
+        trigger_keywords=(
+            trigger_keywords if trigger_keywords is not None else DEFAULT_TRIGGER_KEYWORDS
+        ),
     ), problems
+
+
+def _parse_trigger_keywords(value: object, problems: list[str]) -> tuple[str, ...] | None:
+    """触发词表。不写就用内置表；写了就必须是一串非空字符串。"""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        problems.append("review.trigger_keywords 必须是关键词列表")
+        return None
+    cleaned = tuple(str(word).strip() for word in value if str(word).strip())
+    if not cleaned:
+        problems.append("review.trigger_keywords 是空的：空表等于关掉「关键词触发评审」")
+        return None
+    return cleaned
 
 
 def _parse_task_types(value: object) -> tuple[Mapping[TaskType, tuple[str, ...]], list[str]]:

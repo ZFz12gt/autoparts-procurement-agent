@@ -217,11 +217,12 @@ def _make_reviewer(harness: HarnessConfig, settings: Settings) -> ReviewGate:
 
     这条决定和启动顺序里的「提示词缺失必须退出」是相反的，理由不同：
     没有提示词 Agent 根本不会干活；没有评审模型只是少了一层保障。
+    ``harness.yaml`` 可以只用 ``review.model`` 把 grader 换成便宜的模型，主对话不变。
     """
     grader = None
     if harness.review.strategy != "rules":
         try:
-            grader = get_thinking_model(settings)
+            grader = get_thinking_model(settings, model=harness.review.model)
         except ConfigError as exc:
             logger.warning("评审模型不可用，评审退化为规则档：%s", exc.message)
     return ReviewGate(harness, grader=grader)

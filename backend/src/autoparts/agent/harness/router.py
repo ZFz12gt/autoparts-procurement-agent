@@ -61,20 +61,8 @@ _PRIORITY: tuple[TaskType, ...] = (
 #: 无论多短都必须评审的任务类型。
 _ALWAYS_REVIEWED = frozenset({TaskType.ORDER, TaskType.ANALYSIS})
 
-#: 触发词。命中任意一个就要评审。
-#:
-#: 为什么要这张表：任务类型词表只能盖住「库存/供应商/订单/分析」这四类，而真正需要
-#: 回头看一眼的还有「生成报告」「导出文件」「安装脚本」这些落在 DEFAULT 里的动作。
-#: 只看长度阈值不够——「统计库存预警」
-#: 只有六个字，恰好低于阈值，就这么白白跳过评审。
-_DEFAULT_REVIEW_TRIGGER_KEYWORDS: tuple[str, ...] = (
-    "查询", "搜索", "获取", "列出", "统计", "分析", "对比", "比较", "评估",
-    "报表", "报告", "图表", "下单", "采购", "订单", "审批", "创建", "修改", "删除",
-    "库存", "入库", "出库", "盘点", "预警", "供应商", "供货", "价格", "报价",
-    "生成", "导出", "下载", "上传", "安装", "配置", "执行", "调用", "脚本", "代码",
-    "文件", "批量", "验证", "检查", "审查", "复核", "评审", "验收", "完整", "详细",
-    "请帮我做",
-)
+#: 触发词表在 config 里（``DEFAULT_TRIGGER_KEYWORDS`` + yaml 可覆盖）：
+#: 它是声明式流程的一部分，不应该是路由算法的私有细节。
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +107,7 @@ def should_review(task_type: TaskType, message: str, config: HarnessConfig) -> b
     if task_type is not TaskType.DEFAULT:
         return True
     text = message.strip().lower()
-    if any(keyword in text for keyword in _DEFAULT_REVIEW_TRIGGER_KEYWORDS):
+    if any(keyword in text for keyword in config.review.trigger_keywords):
         return True
     return len(message.strip()) >= policy.min_length
 
@@ -178,7 +166,9 @@ async def route_async(
     if len(message.strip()) < config.review.min_length:
         return decision
 
-    guessed = await classify(message, classifier, deadline=config.review.timeout_seconds)
+    guessed = await classify(
+        message, classifier, deadline=config.review.router_timeout_seconds
+    )
     if guessed is None:
         return RouteDecision(
             task_type=TaskType.DEFAULT,

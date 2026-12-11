@@ -4,7 +4,8 @@
 #
 # 消费者清单（写在这里是为了防止出现「没人读的配置项」＝纯负债）：
 #   phases        → harness/phases.py 的阶段标签（顺序必须与代码里的流转一致）
-#   review        → harness/review_gate.py（模式/策略/超时/迭代次数）
+#   review        → harness/router.py（要不要评审/触发词/分类器超时）
+#                   harness/review_gate.py（grader 模型/超时/迭代次数/标准）
 #   task_types    → harness/router.py（任务类型识别关键词）
 #   rubrics       → harness/review_gate.py（按任务类型选评审标准）
 #   observability → api/routers/chat.py:_save_trace（阶段流转要不要落 trace）
@@ -26,9 +27,29 @@ review:
   mode: auto
   # hybrid：规则先判、拿不准再问模型；rules：只用本地规则（不额外调模型，省钱）
   strategy: hybrid
-  timeout_seconds: 8      # 评审超时即降级放行，绝不阻塞用户
-  max_iterations: 3       # 最多打回重做几次，超过就放行（避免无限循环）
-  min_length: 50          # auto 模式下超过这个长度视为复杂问题
+  # grader 超时即降级放行，绝不阻塞用户
+  timeout_seconds: 8
+  # 分类器（「要不要评审」）的超时。它比 grader 更急：多等一秒只是判定晚一点到，
+  # 而用户在等第一帧，所以两个值分开配。
+  router_timeout_seconds: 8
+  # 最多打回重做几次，超过就放行（避免无限循环）
+  max_iterations: 3
+  # auto 模式下超过这个长度视为复杂问题
+  min_length: 50
+  # grader 用哪个模型。null = THINKING_PROFILE 默认（deepseek-reasoner）。
+  # 评审是单次打分调用，没有必须用推理模型的理由：换成 deepseek-chat 能省钱。
+  model: null
+  # 命中任意一个关键词就评审。删掉这一项则用内置表（config.py: DEFAULT_TRIGGER_KEYWORDS）。
+  # 这张表盖住的是「落在 default 任务类型里的动作词」（生成/导出/安装/脚本…），
+  # 光靠长度阈值不够：「统计库存预警」只有六个字。
+  trigger_keywords: [
+    查询, 搜索, 获取, 列出, 统计, 分析, 对比, 比较, 评估,
+    报表, 报告, 图表, 下单, 采购, 订单, 审批, 创建, 修改, 删除,
+    库存, 入库, 出库, 盘点, 预警, 供应商, 供货, 价格, 报价,
+    生成, 导出, 下载, 上传, 安装, 配置, 执行, 调用, 脚本, 代码,
+    文件, 批量, 验证, 检查, 审查, 复核, 评审, 验收, 完整, 详细,
+    请帮我做,
+  ]
 
 # 任务类型关键词。命中越多优先级越高，同分按下表顺序（analysis 先于 order）。
 task_types:
@@ -42,8 +63,9 @@ rubrics:
   default: |
     1. 完整回答用户的问题，未遗漏关键信息
     2. 涉及业务事实时必须有真实工具证据；概念说明不强制调用 ERP
-    3. 金额保留两位小数，日期用 yyyy-MM-dd
-    4. 结论有依据，建议仅在用户要求时给出
+    3. 输出用 Markdown；列表数据用表格（前端按 Markdown 渲染）
+    4. 金额保留两位小数，日期用 yyyy-MM-dd
+    5. 结论有依据，建议仅在用户要求时给出
   analysis: |
     1. 如需 ERP 数据，通过工具获取并说明数据来源
     2. 对数据做了清洗与汇总，给出关键指标（总量/均值/异常项）

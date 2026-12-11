@@ -39,6 +39,60 @@ def test_trace_switch_defaults_to_on(tmp_path: Path) -> None:
     assert config.trace_phase_transitions is True
 
 
+def test_review_can_override_grader_model_and_timeouts(tmp_path: Path) -> None:
+    """评审的模型和两个超时都能单独调：grader 可以降级到便宜模型，
+    分类器的超时又比 grader 急（用户在等第一帧）。"""
+    config = load_harness_config(
+        write(
+            tmp_path,
+            f"phases:\n{PHASES_YAML}\nreview:\n"
+            "  model: deepseek-chat\n"
+            "  timeout_seconds: 12\n"
+            "  router_timeout_seconds: 3\n",
+        )
+    )
+
+    assert not config.degraded
+    assert config.review.model == "deepseek-chat"
+    assert config.review.timeout_seconds == 12
+    assert config.review.router_timeout_seconds == 3
+    # 没写的字段保持默认，不会因为只改了模型就整份重置
+    assert config.review.max_iterations == 3
+
+
+def test_blank_grader_model_degrades_loudly(tmp_path: Path) -> None:
+    """空字符串只会让 grader 莫名地不说话，不能当成「没配」。"""
+    config = load_harness_config(
+        write(tmp_path, f"phases:\n{PHASES_YAML}\nreview:\n  model: '  '\n")
+    )
+
+    assert config.degraded
+    assert any("review.model" in problem for problem in config.problems)
+
+
+def test_trigger_keywords_can_be_overridden(tmp_path: Path) -> None:
+    config = load_harness_config(
+        write(
+            tmp_path,
+            f"phases:\n{PHASES_YAML}\nreview:\n  trigger_keywords: [对账, 盘点]\n",
+        )
+    )
+
+    assert not config.degraded
+    assert config.review.trigger_keywords == ("对账", "盘点")
+
+
+def test_empty_trigger_keywords_degrades_loudly(tmp_path: Path) -> None:
+    """空表不等于「用默认」：它等于把关键词触发整段关掉，不能静默生效。"""
+    config = load_harness_config(
+        write(tmp_path, f"phases:\n{PHASES_YAML}\nreview:\n  trigger_keywords: []\n")
+    )
+
+    assert config.degraded
+    assert any("trigger_keywords" in problem for problem in config.problems)
+    assert config.review.trigger_keywords  # 降级后仍然是内置表
+
+
 def test_trace_switch_can_be_turned_off(tmp_path: Path) -> None:
     config = load_harness_config(
         write(
