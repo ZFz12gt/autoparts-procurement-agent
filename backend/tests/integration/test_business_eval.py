@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 
-import pytest
 from evals.business.dataset import CASES, EvalCase
 from evals.business.metrics import component_metrics
 from evals.business.report import render
@@ -86,15 +85,38 @@ def test_dry_run_actually_runs_the_dataset() -> None:
     assert all(item.passed for item in results), results
 
 
-def test_results_are_saved_as_json(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_run_is_saved_as_a_self_contained_directory() -> None:
+    """一个目录五份文件：半年后回来要能知道「当时考的哪套题」。"""
     results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
 
-    target = save(results, mode="dry-run")
+    target = save(results, mode="dry-run", cases=[DEFAULT])
 
-    payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["mode"] == "dry-run"
-    assert payload["results"][0]["case_id"] == "x"
-    target.unlink()
+    assert {item.name for item in target.iterdir()} == {
+        "dataset.json", "manifest.json", "results.jsonl", "summary.json", "report.md",
+    }
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "dry-run"
+    assert manifest["cases"] == 1
+    dataset = json.loads((target / "dataset.json").read_text(encoding="utf-8"))
+    assert dataset[0]["id"] == "x"  # 题目快照，不是只有 id
+    assert "note" in dataset[0]  # 题目快照要带 note：它写着这条在防什么退化
+    summary = json.loads((target / "summary.json").read_text(encoding="utf-8"))
+    assert summary["passed"] == 1
+    assert "tool_precision" in summary
+    rows = (target / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(rows[0])["case_id"] == "x"
+    assert "# 业务评测报告" in (target / "report.md").read_text(encoding="utf-8")
+
+
+def test_saving_twice_does_not_overwrite() -> None:
+    """同一秒里跑两次不该互相覆盖：目录名撞了就换一个。"""
+    results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
+
+    first = save(results, mode="dry-run", cases=[DEFAULT])
+    second = save(results, mode="dry-run", cases=[DEFAULT])
+
+    assert first != second
+    assert first.is_dir() and second.is_dir()
 
 
 # ---------------------------------------------------------------- 组件指标

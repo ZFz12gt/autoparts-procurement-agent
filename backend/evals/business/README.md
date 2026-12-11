@@ -2,9 +2,25 @@
 
 ```bash
 cd backend
-uv run python -m evals.business.run              # dry-run：验证评测管线
-uv run python -m evals.business.run --save       # 结果写到 results/
+uv run python -m evals.business.run              # dry-run：验证评测管线（18 条）
+uv run python -m evals.business.run --extended   # 加上边界集（36 条）
+uv run python -m evals.business.run --save       # 落盘到 results/<mode>-<时间>/
 ```
+
+## 落盘长什么样
+
+`--save` 写的是**一个目录**，五份文件各回答一个问题：
+
+| 文件 | 回答 |
+|---|---|
+| `dataset.json` | 这次考的题（含 note：每条在防什么退化） |
+| `manifest.json` | 什么时候、什么模式、跑了多少条、过了多少 |
+| `results.jsonl` | 逐条结果，一行一条，方便 grep |
+| `summary.json` | 组件指标（通过率之外还差在哪） |
+| `report.md` | 给人看的那一份 |
+
+为什么要快照题目：半年后回来看结果，最常问的是「当时跑的是哪套题」。
+`results.jsonl` 里只有 id，而 id 在 `dataset.py` 里早改过几轮了。
 
 ## 两种模式
 

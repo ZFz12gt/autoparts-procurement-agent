@@ -1,0 +1,11 @@
+{
+  "cases": 36,
+  "passed": 36,
+  "pass_rate": 1.0,
+  "tool_precision": 1.0,
+  "tool_recall": 1.0,
+  "avg_tools": 1.0,
+  "avg_duration_ms": 8.75,
+  "interrupted": 5,
+  "errors": 0
+}

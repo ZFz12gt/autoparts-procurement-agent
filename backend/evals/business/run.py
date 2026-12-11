@@ -30,6 +30,7 @@ from autoparts.mcp.server import create_server
 
 from .dataset import CASES, EvalCase
 from .extended import EXTENDED
+from .metrics import component_metrics
 from .report import render
 from .scoring import CaseResult, score
 
@@ -97,19 +98,55 @@ def _final_text(messages: Sequence[object]) -> str:
     return ""
 
 
-def save(results: Sequence[CaseResult], *, mode: str) -> Path:
-    RESULTS.mkdir(parents=True, exist_ok=True)
+def save(
+    results: Sequence[CaseResult],
+    *,
+    mode: str,
+    cases: Sequence[EvalCase] = CASES,
+) -> Path:
+    """把一次运行落盘成**一个目录**，而不是一个 json。
+
+    半年后回来看结果，最常问的是「当时跑的是哪套题」——`results.jsonl` 里只有 id，
+    id 在 `dataset.py` 里早被改过几轮了。所以这里把**题目本身**也快照一份：
+    同一个目录里的东西永远自洽，不需要回去考古。
+
+    目录里五个文件各回答一个问题：
+    - ``dataset.json``：这次考的题（含 note，说明每条在防什么退化）
+    - ``manifest.json``：什么时候、什么模式、跑了多少条
+    - ``results.jsonl``：逐条结果（一行一条，方便 grep / 直接灌进别处）
+    - ``summary.json``：组件指标（通过率之外还差在哪）
+    - ``report.md``：给人看的那一份
+    """
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = RESULTS / f"{mode}-{stamp}.json"
-    target.write_text(
-        json.dumps(
-            {"mode": mode, "results": [asdict(item) for item in results]},
-            ensure_ascii=False,
-            indent=2,
-        ),
+    target = RESULTS / f"{mode}-{stamp}"
+    index = 1
+    while target.exists():  # 同一秒跑两次不该互相覆盖
+        index += 1
+        target = RESULTS / f"{mode}-{stamp}-{index}"
+    target.mkdir(parents=True)
+    metrics = component_metrics(results)
+    manifest = {
+        "mode": mode,
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "cases": len(results),
+        "passed": metrics.passed,
+        "pass_rate": metrics.pass_rate,
+    }
+    _write_json(target / "dataset.json", [asdict(case) for case in cases])
+    _write_json(target / "manifest.json", manifest)
+    _write_json(target / "summary.json", asdict(metrics))
+    (target / "results.jsonl").write_text(
+        "".join(json.dumps(asdict(item), ensure_ascii=False) + "\n" for item in results),
         encoding="utf-8",
     )
+    (target / "report.md").write_text(render(results, mode=mode), encoding="utf-8")
     return target
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -128,7 +165,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = asyncio.run(run(cases_for(args.extended)))
     print(render(results, mode=args.mode))
     if args.save:
-        print(f"\n结果已写入 {save(results, mode=args.mode)}")
+        target = save(results, mode=args.mode, cases=cases_for(args.extended))
+        print(f"\n结果已写入 {target}")
     return 0 if all(item.passed for item in results) else 1
 
 
