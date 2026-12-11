@@ -99,3 +99,137 @@ def test_cli_can_fetch_from_a_url() -> None:
 
     assert main(["--url", "http://api.test"], fetch=fake_fetch) == 0
     assert calls == ["http://api.test"]
+
+
+# ---------------------------------------------------------------- 客户端侧驱动
+
+
+def sse(*events: tuple[str, dict]) -> list[str]:
+    lines: list[str] = []
+    for name, data in events:
+        lines.append(f"event: {name}")
+        lines.append(f"data: {json.dumps(data, ensure_ascii=False)}")
+        lines.append("")
+    return lines
+
+
+def test_client_run_records_first_token_and_status() -> None:
+    from evals.observability.drive_cases import run_case
+
+    def post(_question: str, _session: str) -> list[str]:
+        return sse(
+            ("start", {"sessionId": "s"}),
+            ("token", {"text": "你好"}),
+            ("done", {"sessionId": "s", "answer": "你好，我能查库存", "toolCalls": 0}),
+        )
+
+    run = run_case("你好", session_id="s", post=post)
+
+    assert run.status == "done"
+    assert run.events["token"] == 1
+    assert run.answer_chars == 8
+    # 假流是瞬时的：`or 1` 保证「量到了」这件事本身可断言（真流里就是真实毫秒）
+    assert run.first_token_ms == 1
+    assert run.total_ms >= 0
+
+
+def test_approval_counts_as_a_status_not_a_failure() -> None:
+    from evals.observability.drive_cases import run_case
+
+    def post(_question: str, _session: str) -> list[str]:
+        return sse(("start", {}), ("approval", {"approvalId": "a"}))
+
+    run = run_case("下单", session_id="s", post=post)
+
+    assert run.status == "approval"
+    # 审批回合没有 token：取时延必须用总耗时兜底，否则平均值会被一堆 0 拉低
+    assert run.first_token_ms == 0
+    assert run.first_token_or_total == run.total_ms
+
+
+def test_client_errors_do_not_kill_the_run() -> None:
+    from evals.observability.drive_cases import run_case
+
+    def post(_question: str, _session: str) -> list[str]:
+        raise OSError("connection refused")
+
+    run = run_case("你好", session_id="s", post=post)
+
+    assert run.status == "client-error"
+    assert "connection refused" in run.error
+
+
+def test_driven_uses_one_session_per_case() -> None:
+    """复用会话会带上历史，量到的不再是同一件事。"""
+    from evals.observability.drive_cases import driven
+
+    created: list[str] = []
+
+    def new_session() -> str:
+        session = f"s{len(created) + 1}"
+        created.append(session)
+        return session
+
+    runs = driven(
+        lambda _q, _s: sse(("done", {"answer": "x", "toolCalls": 0})),
+        cases=("a", "b", "c"),
+        new_session=new_session,
+    )
+
+    assert [run.session_id for run in runs] == ["s1", "s2", "s3"]
+
+
+def test_reconcile_reports_the_three_kinds_of_mismatch() -> None:
+    from evals.observability.drive_cases import CaseRun, reconcile
+
+    ok = CaseRun(question="q1", session_id="s1", status="done", tool_calls=2)
+    missing = CaseRun(question="q2", session_id="s2", status="done")
+    wrong_status = CaseRun(question="q3", session_id="s3", status="error", tool_calls=1)
+    wrong_tools = CaseRun(question="q4", session_id="s4", status="done", tool_calls=3)
+
+    traces = [
+        {"sessionId": "s1", "status": "done", "toolCount": 2},
+        {"sessionId": "s3", "status": "done", "toolCount": 1},
+        {"sessionId": "s4", "status": "done", "toolCount": 1},
+    ]
+
+    problems = reconcile([ok, missing, wrong_status, wrong_tools], traces)
+
+    assert [item["issue"] for item in problems] == [
+        "服务端没有这条 trace",
+        "状态不一致",
+        "工具数不一致",
+    ]
+
+
+def test_reconcile_is_quiet_when_everything_lines_up() -> None:
+    from evals.observability.drive_cases import CaseRun, reconcile
+
+    runs = [CaseRun(question="q", session_id="s", status="done", tool_calls=1)]
+
+    assert reconcile(runs, [{"sessionId": "s", "status": "done", "toolCount": 1}]) == []
+
+
+def test_report_summarises_percentiles() -> None:
+    from evals.observability.drive_cases import CaseRun, render, report
+
+    runs = [
+        CaseRun(question="a", session_id="1", status="done", first_token_ms=100, total_ms=200),
+        CaseRun(question="b", session_id="2", status="approval", total_ms=400),
+    ]
+
+    summary = report(runs)
+
+    # 审批回合用 total 兜底 → 样本是 [100, 400]，最近秩法的 p50 取低端
+    assert summary["firstToken"]["p50"] == 100
+    assert summary["total"]["p95"] == 400
+    assert "客户端侧驱动结果" in render(summary, [])
+
+
+def test_cli_dry_run_lists_cases(capsys: pytest.CaptureFixture[str]) -> None:
+    from evals.observability.drive_cases import main as drive_main
+
+    assert drive_main(["--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "安全库存" in out

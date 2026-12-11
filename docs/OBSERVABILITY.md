@@ -53,3 +53,19 @@ JSON 就能定位。真要接，接在 `TraceStore` 这一层：`asave()` 同时
 3. 结论：不是卡在模型，而是审批请求没到后端（前端 `approvalId` 过期，被 409 挡了）。
 
 没有 trace 时只能翻日志猜，有 trace 时这是三步。
+
+## 客户端侧：用户到底等了多久
+
+服务端的 trace 只说明「我们这边发生了什么」。用户体感还取决于首 token 之前的等待与
+SSE 的节奏，所以另有一条客户端视角的采集：
+
+```bash
+cd backend
+uv run python -m evals.observability.drive_cases --reconcile
+```
+
+它跑四条固定用例（寒暄 / 单工具 / 多工具分析 / 写操作触发审批），边收流边记时间戳：
+首 token 时延、整轮时延、事件序列，落到 `evals/observability/results/last_cases.json`。
+
+`--reconcile` 会把客户端记录和服务端 trace 按 sessionId 对上，只报对不上的三种情况：
+服务端没落 trace、状态不一致、工具数不一致。对不上就说明有一边在骗自己。

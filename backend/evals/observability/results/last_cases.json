@@ -1,0 +1,88 @@
+{
+  "summary": {
+    "cases": 4,
+    "status": {
+      "done": 3,
+      "approval": 1
+    },
+    "firstToken": {
+      "avg": 80,
+      "p50": 90,
+      "p95": 96
+    },
+    "total": {
+      "avg": 121,
+      "p50": 112,
+      "p95": 181
+    },
+    "runs": [
+      {
+        "question": "你好，用一句话说你能做什么",
+        "sessionId": "8dd9a18ae3804587b75434ee3f174ef4",
+        "status": "done",
+        "firstTokenMs": 81,
+        "totalMs": 101,
+        "events": {
+          "start": 1,
+          "phase": 3,
+          "token": 3,
+          "done": 1
+        },
+        "answerChars": 17,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "哪些零部件低于安全库存",
+        "sessionId": "3d05b5fe48b84cb392113e41a5e4477a",
+        "status": "done",
+        "firstTokenMs": 96,
+        "totalMs": 112,
+        "events": {
+          "start": 1,
+          "phase": 3,
+          "tool_start": 1,
+          "tool_end": 1,
+          "token": 2,
+          "done": 1
+        },
+        "answerChars": 14,
+        "toolCalls": 1,
+        "error": ""
+      },
+      {
+        "question": "按状态汇总一下采购金额，并说明统计口径",
+        "sessionId": "d2305f6839654bd0825ad92d00c6046d",
+        "status": "done",
+        "firstTokenMs": 55,
+        "totalMs": 181,
+        "events": {
+          "start": 1,
+          "phase": 13,
+          "token": 12,
+          "review": 3,
+          "done": 1
+        },
+        "answerChars": 17,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+        "sessionId": "3b55a9b80f4342e381447de7508159bc",
+        "status": "approval",
+        "firstTokenMs": 0,
+        "totalMs": 90,
+        "events": {
+          "start": 1,
+          "phase": 2,
+          "approval": 1
+        },
+        "answerChars": 0,
+        "toolCalls": 0,
+        "error": ""
+      }
+    ]
+  },
+  "problems": []
+}

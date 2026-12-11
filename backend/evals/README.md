@@ -7,7 +7,8 @@
 | 业务 | `uv run python -m evals.business.run [--extended]` | 每条采购链路调的工具对不对、答案有没有胡编 | 跑 dry-run 不用，跑 live 用 |
 | 记忆 | `uv run python -m evals.memory.run` | 召回有没有把该记的找回来 | 不用 |
 | 技能 | `uv run python -m evals.skills.run` / `python -m evals.skills.lint` | 渐进披露省了多少、能不能挑中该读的技能、技能本身合不合规 | 不用 |
-| trace | `uv run python -m evals.observability.collect --url http://127.0.0.1:8000` | 一段时间里失败了什么、慢在哪、路由与评审比例 | 不用 |
+| trace 汇总 | `uv run python -m evals.observability.collect --url http://127.0.0.1:8000` | 一段时间里失败了什么、慢在哪、路由与评审比例 | 不用 |
+| 客户端驱动 | `uv run python -m evals.observability.drive_cases --reconcile` | 用户实际等了多久（首 token / 整轮）、收到哪些事件、与服务端 trace 对不对得上 | 不用 |
 
 ## 为什么要分成四套
 

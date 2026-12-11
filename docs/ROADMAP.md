@@ -127,6 +127,7 @@
 - [x] **C76** `feat(evals): 补 trace 汇总与技能渐进披露评测`
 - [x] **C77** `fix(agent): 模型工厂漏传 base_url；补替身模型做全链路验收`
 - [x] **C78** `feat(agent): 沙箱绑自定义 seccomp 允许表`
+- [x] **C79** `feat(evals): 客户端侧驱动采集与 trace 对账`
 
 ---
 
