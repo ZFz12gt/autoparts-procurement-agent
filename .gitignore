@@ -41,3 +41,6 @@ out/
 .idea/
 .DS_Store
 Thumbs.db
+# 评测结果每次跑都不一样；仓库里只留一份样例（用 git add -f 加）
+backend/evals/business/results/
+backend/evals/observability/results/

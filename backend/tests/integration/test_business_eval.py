@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
+import pytest
 from evals.business.dataset import CASES, EvalCase
 from evals.business.metrics import component_metrics
 from evals.business.report import render
@@ -85,8 +87,11 @@ def test_dry_run_actually_runs_the_dataset() -> None:
     assert all(item.passed for item in results), results
 
 
-def test_a_run_is_saved_as_a_self_contained_directory() -> None:
+def test_a_run_is_saved_as_a_self_contained_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """一个目录五份文件：半年后回来要能知道「当时考的哪套题」。"""
+    monkeypatch.setattr("evals.business.run.RESULTS", tmp_path)
     results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
 
     target = save(results, mode="dry-run", cases=[DEFAULT])
@@ -108,8 +113,11 @@ def test_a_run_is_saved_as_a_self_contained_directory() -> None:
     assert "# 业务评测报告" in (target / "report.md").read_text(encoding="utf-8")
 
 
-def test_saving_twice_does_not_overwrite() -> None:
+def test_saving_twice_does_not_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """同一秒里跑两次不该互相覆盖：目录名撞了就换一个。"""
+    monkeypatch.setattr("evals.business.run.RESULTS", tmp_path)
     results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
 
     first = save(results, mode="dry-run", cases=[DEFAULT])

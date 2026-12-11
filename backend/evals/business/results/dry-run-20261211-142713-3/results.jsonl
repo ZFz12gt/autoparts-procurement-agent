@@ -1,1 +1,0 @@
-{"case_id": "x", "question": "q", "tools": ["t"], "answer": "共 3 条", "duration_ms": 1, "error": null, "interrupted": false, "expected": ["t"], "missing_tools": [], "missing_terms": []}
