@@ -21,9 +21,8 @@ from pydantic import Field
 from ...domain.inventory import Inventory
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
-from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
-from .base import page_of, param_id, param_int
+from .base import page_of, page_size_hint, param_id, param_int
 from .views import inventory_view, page_view, stock_summary
 
 __all__ = ["register_inventory_tools"]

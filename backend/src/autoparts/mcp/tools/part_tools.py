@@ -19,9 +19,8 @@ from ...domain.money import to_money
 from ...domain.part import PartDraft
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
-from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
-from .base import as_param, page_of, param_id, param_text
+from .base import as_param, page_of, page_size_hint, param_id, param_text
 from .views import page_view, part_view
 
 __all__ = ["register_part_tools"]

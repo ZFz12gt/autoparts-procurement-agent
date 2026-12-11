@@ -23,9 +23,8 @@ from ...domain.money import to_money
 from ...domain.order import OrderDetail, OrderDraft
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import BusinessError, ParamError
-from ...shared.pagination import page_size_hint
 from ..deps import Dependencies
-from .base import as_param, page_of, param_id, param_text
+from .base import as_param, page_of, page_size_hint, param_id, param_text
 from .schemas import OrderLineInput
 from .views import order_line_view, order_statistics_view, order_view, page_view
 

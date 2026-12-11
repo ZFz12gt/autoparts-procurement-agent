@@ -12,37 +12,24 @@ from typing import Generic, TypeVar
 
 from .errors import InfrastructureError, ParamError
 
-__all__ = ["MAX_PAGE_SIZE", "Page", "PageQuery", "max_page_size", "page_size_hint"]
+__all__ = ["MAX_PAGE_SIZE", "Page", "PageQuery"]
 
 T = TypeVar("T")
 U = TypeVar("U")
 
-#: 单页上限的默认值。放大 size 换「一次拿完」会直接把工具返回撑爆上下文预算，
-#: 所以它是部署参数（``MCP_MAX_PAGE_SIZE``），不是调用参数：模型能改的只有 page。
-MAX_PAGE_SIZE = 100
-
-
-def max_page_size() -> int:
-    """当前生效的单页上限。读配置（环境变量 ``MCP_MAX_PAGE_SIZE``）。
-
-    每次调用都读一次缓存过的 ``Settings``：这样 MCP Server 与 API 两个进程用的是
-    同一个值，也不会出现「import 时定死、改 env 不生效」。
-    """
-    try:
-        from ..settings import get_settings
-    except ImportError:  # pragma: no cover - 只可能出现在循环导入的极端情况
-        return MAX_PAGE_SIZE
-    return get_settings().mcp_max_page_size
-
-
-def page_size_hint() -> str:
-    """工具 schema 里的范围说明。写死在字符串里就会和真实校验不一致。"""
-    return f"1..{max_page_size()}"
+#: 值对象的硬天花板。放大 size 换「一次拿完」会直接把工具返回撑爆上下文预算。
+#: 这里只表达「合法域有多大」，与 ``Settings.mcp_max_page_size`` 的 ``le`` 对齐；
+#: 这台机器实际生效的上限是**部署参数**，在入口层判（``mcp/tools/base.py:page_of``）
+#: ——值对象一旦自己读 env，``domain`` 就会顺着它依赖到 pydantic。
+MAX_PAGE_SIZE = 1000
 
 
 @dataclass(frozen=True, slots=True)
 class PageQuery:
-    """页码从 1 开始（与 ERP 对齐），大小 1..``max_page_size()``，可附带服务端筛选条件。
+    """页码从 1 开始（与 ERP 对齐），大小 1..``MAX_PAGE_SIZE``，可附带服务端筛选条件。
+
+    真正生效的上限是 ``MCP_MAX_PAGE_SIZE``，由工具入口层校验：值对象不知道
+    这台机器的部署参数，也不该为了知道它去 import 配置模块。
 
     ``filters`` 是 ``(名字, 值)`` 的元组而不是 dict：``PageQuery`` 是 frozen +
     可哈希的值对象，dict 会把这两条都破坏掉。空值/空白在构造时就丢掉——
@@ -60,7 +47,7 @@ class PageQuery:
             raise ParamError(f"页码从 1 开始，收到 {self.current}")
         if isinstance(self.size, bool) or not isinstance(self.size, int):
             raise ParamError(f"每页条数必须是整数，收到 {self.size!r}")
-        limit = max_page_size()
+        limit = MAX_PAGE_SIZE
         if not 1 <= self.size <= limit:
             raise ParamError(
                 f"每页条数必须在 1..{limit} 之间，收到 {self.size}；"

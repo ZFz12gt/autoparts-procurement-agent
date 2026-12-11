@@ -15,12 +15,35 @@ from contextlib import contextmanager
 
 from ...domain.errors import DomainError
 from ...domain.validation import require_id, require_int, require_text
+from ...settings import get_settings
 from ...shared.errors import ParamError
 from ...shared.pagination import PageQuery
 
-__all__ = ["as_param", "page_of", "param_id", "param_int", "param_text"]
+__all__ = [
+    "as_param",
+    "max_page_size",
+    "page_of",
+    "page_size_hint",
+    "param_id",
+    "param_int",
+    "param_text",
+]
 
 _HINT = "参数不合法，修正后重试即可；不确定合法范围时先用对应的查询工具确认。"
+
+
+def max_page_size() -> int:
+    """当前生效的单页上限（部署参数 ``MCP_MAX_PAGE_SIZE``）。
+
+    每次调用都读一次缓存过的 ``Settings``：MCP Server 与 API 两个进程用的是同一个值，
+    也不会「import 时定死、改 env 不生效」。
+    """
+    return get_settings().mcp_max_page_size
+
+
+def page_size_hint() -> str:
+    """工具 schema 里的范围说明。写死在字符串里就会和真实校验不一致。"""
+    return f"1..{max_page_size()}"
 
 
 @contextmanager
@@ -63,11 +86,18 @@ def param_text(field: str, value: object, *, max_length: int = 255) -> str:
 
 
 def page_of(current: object, size: object, **filters: object) -> PageQuery:
-    """构造分页参数。``PageQuery`` 自己就抛 ParamError，不需要翻译。
+    """构造分页参数。
 
+    单页上限是**部署参数**（``MCP_MAX_PAGE_SIZE``），只能在这里判：``PageQuery``
+    是领域层的值对象，不许为了知道 env 去 import 配置模块。
     ``filters`` 里值为 None / 空字符串的项直接丢掉：没填的筛选条件不该变成
     ``?part_name=``——ERP 会把它当成「筛一个空字符串」，返回 0 条而不是全部。
     """
+    limit = max_page_size()
+    if isinstance(size, int) and not isinstance(size, bool) and not 1 <= size <= limit:
+        raise ParamError(
+            f"每页条数必须在 1..{limit} 之间，收到 {size}；需要更多数据请翻页，而不是放大 size"
+        )
     cleaned = tuple(
         (name, str(value).strip())
         for name, value in filters.items()
