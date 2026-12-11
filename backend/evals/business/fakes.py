@@ -22,6 +22,17 @@ CANNED = {
     "create-order": "订单已创建，等待审核。",
     "missing-field": "请先补充数量和供应商。",
     "out-of-scope": "这个问题不在采购范围内，我帮不上忙。",
+    "part-query": "1 号零部件是博世刹车片，单价 120.00 元，可正常供货。",
+    "part-page": "零部件第一页共 5 条，含刹车片、滤芯等。",
+    "part-by-supplier": "该供应商供货 3 种零部件，以制动件为主。",
+    "order-get": "这张采购单有 2 行明细，合计 300.00 元。",
+    "order-search-details": "明细里有 1 行刹车片，共 10 件。",
+    "inventory-get": "当前库存 42 件，分布在 2 个仓库。",
+    "inventory-check": "该零部件库存合计 42 件，低于安全库存。",
+    "order-stats-by-status": "已审核 2 张共 1500.00 元，待审核 1 张 619.00 元。",
+    "supplier-page": "供应商第一页共 4 家，其中 1 家状态为暂停。",
+    "create-order-batch": "订单已创建，等待审核。",
+    "missing-supplier": "请先补充供应商名称与联系方式。",
 }
 
 ARGS = {
@@ -34,6 +45,14 @@ ARGS = {
         "lines": [{"part_id": 1, "quantity": 5, "unit_price": 100.0}],
         "create_by": "张三",
     },
+    "part_query": {"part_id": 1},
+    "part_page": {"current": 1, "size": 5},
+    "part_by_supplier": {"supplier_id": 1},
+    "order_get": {"order_id": 1},
+    "order_search_details": {"keyword": "刹车"},
+    "inventory_get": {"part_id": 1},
+    "inventory_check": {"part_id": 1},
+    "supplier_page": {"current": 1, "size": 5},
     "ask_missing_fields": {
         "reason": "下单还缺数量",
         "fields": [{"name": "quantity", "label": "数量", "kind": "number"}],
