@@ -30,7 +30,7 @@ class ErpPartRepository:
 
     async def page(self, query: PageQuery) -> Page[Part]:
         body = await self._client.get(
-            "/api/parts/page", params={"current": query.current, "size": query.size}
+            "/api/parts/page", params=query.params()
         )
         return to_page(unwrap(body), to_part, query)
 

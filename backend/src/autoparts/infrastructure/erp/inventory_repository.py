@@ -25,7 +25,7 @@ class ErpInventoryRepository:
 
     async def page(self, query: PageQuery) -> Page[Inventory]:
         body = await self._client.get(
-            "/api/inventory/page", params={"current": query.current, "size": query.size}
+            "/api/inventory/page", params=query.params()
         )
         return to_page(unwrap(body), to_inventory, query)
 

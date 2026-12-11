@@ -63,9 +63,17 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
 
     @app.get("/api/parts/page")
     async def part_page(
-        current: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50)
+        current: int = Query(1, ge=1),
+        size: int = Query(10, ge=1, le=50),
+        name: str = "",
+        category: str = "",
+        supplier_id: int | None = Query(None),
     ) -> dict[str, Any]:
-        return ok(state.part_page(current, size))
+        return ok(
+            state.part_page(
+                current, size, name=name, category=category, supplier_id=supplier_id
+            )
+        )
 
     @app.get("/api/parts/by-supplier/{supplier_id}")
     async def part_by_supplier(supplier_id: int) -> dict[str, Any]:
@@ -86,9 +94,17 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
 
     @app.get("/api/suppliers/page")
     async def supplier_page(
-        current: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50)
+        current: int = Query(1, ge=1),
+        size: int = Query(10, ge=1, le=50),
+        name: str = "",
+        status: int | None = Query(None),
+        credit_rating: str = "",
     ) -> dict[str, Any]:
-        return ok(state.supplier_page(current, size))
+        return ok(
+            state.supplier_page(
+                current, size, name=name, status=status, credit_rating=credit_rating
+            )
+        )
 
     @app.post("/api/suppliers/create")
     async def supplier_create(payload: dict[str, Any]) -> dict[str, Any]:
@@ -105,9 +121,16 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
 
     @app.get("/api/inventory/page")
     async def inventory_page(
-        current: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50)
+        current: int = Query(1, ge=1),
+        size: int = Query(10, ge=1, le=50),
+        part_name: str = "",
+        warehouse_location: str = "",
     ) -> dict[str, Any]:
-        return ok(state.inventory_page(current, size))
+        return ok(
+            state.inventory_page(
+                current, size, part_name=part_name, warehouse_location=warehouse_location
+            )
+        )
 
     @app.get("/api/inventory/check")
     async def inventory_check() -> dict[str, Any]:
@@ -132,9 +155,23 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
 
     @app.get("/api/orders/page")
     async def order_page(
-        current: int = Query(1, ge=1), size: int = Query(10, ge=1, le=50)
+        current: int = Query(1, ge=1),
+        size: int = Query(10, ge=1, le=50),
+        order_number: str = "",
+        status: int | None = Query(None),
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> dict[str, Any]:
-        return ok(state.order_page(current, size))
+        return ok(
+            state.order_page(
+                current,
+                size,
+                order_number=order_number,
+                status=status,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        )
 
     @app.get("/api/orders/details")
     async def order_details(

@@ -37,7 +37,7 @@ class ErpOrderRepository:
 
     async def page(self, query: PageQuery) -> Page[PurchaseOrder]:
         body = await self._client.get(
-            "/api/orders/page", params={"current": query.current, "size": query.size}
+            "/api/orders/page", params=query.params()
         )
         return to_page(unwrap(body), to_order, query)
 

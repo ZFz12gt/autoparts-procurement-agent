@@ -62,6 +62,15 @@ def param_text(field: str, value: object, *, max_length: int = 255) -> str:
         raise ParamError(str(exc), hint=_HINT) from exc
 
 
-def page_of(current: object, size: object) -> PageQuery:
-    """构造分页参数。``PageQuery`` 自己就抛 ParamError，不需要翻译。"""
-    return PageQuery(current=current, size=size)  # type: ignore[arg-type]
+def page_of(current: object, size: object, **filters: object) -> PageQuery:
+    """构造分页参数。``PageQuery`` 自己就抛 ParamError，不需要翻译。
+
+    ``filters`` 里值为 None / 空字符串的项直接丢掉：没填的筛选条件不该变成
+    ``?part_name=``——ERP 会把它当成「筛一个空字符串」，返回 0 条而不是全部。
+    """
+    cleaned = tuple(
+        (name, str(value).strip())
+        for name, value in filters.items()
+        if value is not None and str(value).strip()
+    )
+    return PageQuery(current=current, size=size, filters=cleaned)  # type: ignore[arg-type]

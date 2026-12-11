@@ -61,9 +61,17 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
     async def inventory_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
         size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        part_name: Annotated[str | None, Field(description="零部件名称，模糊匹配")] = None,
+        warehouse_location: Annotated[str | None, Field(description="仓库/库位名")] = None,
     ) -> ToolResult:
-        """分页浏览库存快照（按库位/批次一条记录）。只看预警项请用 inventory_warning。"""
-        page = await deps.inventory.page(page_of(current, size))
+        """分页浏览库存快照（按库位/批次一条记录）。只看预警项请用 inventory_warning。
+
+        筛条件在**服务端**生效：先筛再分页，所以 ``total`` 是筛完的总数。
+        不要用「翻遍所有页再自己挑」代替：那会烧掉整段上下文预算。
+        """
+        page = await deps.inventory.page(
+            page_of(current, size, part_name=part_name, warehouse_location=warehouse_location)
+        )
         return ToolResult.success(page_view(page, inventory_view))
 
     @server.tool()

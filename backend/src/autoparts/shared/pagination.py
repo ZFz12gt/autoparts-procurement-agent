@@ -23,10 +23,16 @@ MAX_PAGE_SIZE = 50
 
 @dataclass(frozen=True, slots=True)
 class PageQuery:
-    """页码从 1 开始（与 ERP 对齐），大小 1..50。"""
+    """页码从 1 开始（与 ERP 对齐），大小 1..50，可附带服务端筛选条件。
+
+    ``filters`` 是 ``(名字, 值)`` 的元组而不是 dict：``PageQuery`` 是 frozen +
+    可哈希的值对象，dict 会把这两条都破坏掉。空值/空白在构造时就丢掉——
+    ``?part_name=`` 这种空参数会让 ERP 当成「筛一个空字符串」，返回 0 条。
+    """
 
     current: int = 1
     size: int = 10
+    filters: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.current, bool) or not isinstance(self.current, int):
@@ -40,11 +46,20 @@ class PageQuery:
                 f"每页条数必须在 1..{MAX_PAGE_SIZE} 之间，收到 {self.size}；"
                 f"需要更多数据请翻页，而不是放大 size"
             )
+        for name, value in self.filters:
+            if not name or not isinstance(value, str):
+                raise ParamError(f"筛选条件必须是（非空名字, 字符串值），收到 {name!r}={value!r}")
 
     @property
     def offset(self) -> int:
         """0-based 偏移，给内存筛选/切片用。"""
         return (self.current - 1) * self.size
+
+    def params(self) -> dict[str, object]:
+        """拼给 ERP 的 query string。分页与筛选只在这里拼一次。"""
+        base: dict[str, object] = {"current": self.current, "size": self.size}
+        base.update({name: value for name, value in self.filters})
+        return base
 
 
 @dataclass(frozen=True, slots=True)

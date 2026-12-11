@@ -60,6 +60,14 @@ def _parse_date(field: str, value: str | None) -> date | None:
         ) from None
 
 
+def _order_status_code(value: str | None) -> int | None:
+    """把「已审核 / 2 / approved」翻译成 ERP 要的 0~4。没传就不筛。"""
+    if value is None or not str(value).strip():
+        return None
+    with as_param("状态筛选不合法"):
+        return int(OrderStatus.from_label(value))
+
+
 def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
@@ -84,9 +92,27 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
     async def order_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
         size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        order_number: Annotated[str | None, Field(description="订单号，精确/前缀匹配")] = None,
+        status: Annotated[str | None, Field(description="只看某状态，如「已审核」")] = None,
+        start_date: Annotated[str | None, Field(description="下单日 >= YYYY-MM-DD")] = None,
+        end_date: Annotated[str | None, Field(description="下单日 <= YYYY-MM-DD")] = None,
     ) -> ToolResult:
-        """分页浏览采购订单（按 ERP 顺序）。每行含金额、状态与允许的下一步。"""
-        page = await deps.orders.page(page_of(current, size))
+        """分页浏览采购订单，可按订单号 / 状态 / 时间范围筛。
+
+        筛选发生在**服务端**，所以 ``total`` 是筛完的总数；不要用「翻完所有页
+        再自己找」代替，那会烧掉整段上下文预算。只看明细行用 order_search_details。
+        """
+        page = await deps.orders.page(
+            page_of(
+                current,
+                size,
+                order_number=order_number,
+                # 人话 → 0~4：ERP 的筛选参数是数字
+                status=_order_status_code(status),
+                start_date=_parse_date("start_date", start_date),
+                end_date=_parse_date("end_date", end_date),
+            )
+        )
         return ToolResult.success(page_view(page, order_view))
 
     @server.tool()

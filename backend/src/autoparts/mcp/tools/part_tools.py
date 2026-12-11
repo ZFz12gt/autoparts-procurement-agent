@@ -71,13 +71,26 @@ def register_part_tools(server: FastMCP, deps: Dependencies) -> None:
     async def part_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
         size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        name: Annotated[str | None, Field(description="零部件名称，模糊匹配")] = None,
+        category: Annotated[str | None, Field(description="分类，如「制动系统」")] = None,
+        supplier_id: Annotated[int | None, Field(description="只看某个供应商供的件")] = None,
     ) -> ToolResult:
-        """分页浏览全部零部件（按 ERP 顺序）。
+        """分页浏览零部件，可按名称 / 分类 / 供应商筛。
 
-        没有明确线索、需要「先看看库里都有什么」时用。不要靠放大 size 一次拿完：
-        结果超预算会被截断，正确做法是翻页。
+        没有明确线索、需要「先看看库里都有什么」时用。筛条件在服务端生效，
+        不要靠放大 size 一次拿完：结果超预算会被截断，正确做法是翻页。
         """
-        page = await deps.parts.page(page_of(current, size))
+        page = await deps.parts.page(
+            page_of(
+                current,
+                size,
+                name=name,
+                category=category,
+                supplier_id=param_id("supplier_id", supplier_id)
+                if supplier_id is not None
+                else None,
+            )
+        )
         return ToolResult.success(page_view(page, part_view))
 
     @server.tool()

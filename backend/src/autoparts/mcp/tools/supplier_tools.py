@@ -23,6 +23,14 @@ from .views import page_view, supplier_view
 __all__ = ["register_supplier_tools"]
 
 
+def _supplier_status_code(value: str | None) -> int | None:
+    """把「合作中 / 已停用 / 1 / active」翻译成 ERP 要的 0/1。没传就不筛。"""
+    if value is None or not str(value).strip():
+        return None
+    with as_param("状态筛选不合法"):
+        return int(SupplierStatus.from_label(value))
+
+
 def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     @server.tool()
     @envelope
@@ -67,9 +75,24 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     async def supplier_page(
         current: Annotated[int, Field(description="页码，从 1 开始")] = 1,
         size: Annotated[int, Field(description="每页条数，1..50")] = 10,
+        name: Annotated[str | None, Field(description="供应商名称，模糊匹配")] = None,
+        status: Annotated[str | None, Field(description="合作状态，如「合作中」")] = None,
+        credit_rating: Annotated[str | None, Field(description="信用等级 A/B/C/D")] = None,
     ) -> ToolResult:
-        """分页浏览全部供应商。用于「有哪些可选货源」这类没有具体名字的探索。"""
-        page = await deps.suppliers.page(page_of(current, size))
+        """分页浏览供应商，可按名称 / 状态 / 信用等级筛。
+
+        用于「有哪些可选货源」这类没有具体名字的探索。筛条件在服务端生效。
+        """
+        page = await deps.suppliers.page(
+            page_of(
+                current,
+                size,
+                name=name,
+                # 人话 → 0/1：ERP 的筛选参数是数字，直接传「合作中」它会筛出 0 条
+                status=_supplier_status_code(status),
+                credit_rating=credit_rating,
+            )
+        )
         return ToolResult.success(page_view(page, supplier_view))
 
     @server.tool()

@@ -27,7 +27,7 @@ class ErpSupplierRepository:
 
     async def page(self, query: PageQuery) -> Page[Supplier]:
         body = await self._client.get(
-            "/api/suppliers/page", params={"current": query.current, "size": query.size}
+            "/api/suppliers/page", params=query.params()
         )
         return to_page(unwrap(body), to_supplier, query)
 

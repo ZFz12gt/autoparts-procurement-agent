@@ -29,6 +29,17 @@ def _money(value: Any) -> Decimal:
     return Decimal(str(value)).quantize(Decimal("0.01"))
 
 
+def _as_date(value: Any) -> date:
+    """ERP 的时间字段是 ``yyyy-MM-dd HH:mm:ss`` 字符串。解析不了当远古（不参与范围判定）。"""
+    if isinstance(value, date):
+        return value
+    text = str(value or "")[:10]
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return date.min
+
+
 def _page(rows: list[dict[str, Any]], current: int, size: int) -> dict[str, Any]:
     start = (current - 1) * size
     return {
@@ -37,6 +48,27 @@ def _page(rows: list[dict[str, Any]], current: int, size: int) -> dict[str, Any]
         "current": current,
         "size": size,
     }
+
+
+def _filter(
+    rows: list[dict[str, Any]],
+    *,
+    contains: dict[str, str] | None = None,
+    equals: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """真 ERP 的 ``*_page`` 是先筛后分页的，假 ERP 也得一样。
+
+    否则开发期看到的是「筛选参数被默默忽略」：工具以为筛过了，前端照常显示
+    全部数据。这种偏差在演示里完全看不出来，到了真 ERP 才变成「怎么多了这么多条」。
+    """
+    result = rows
+    for field, needle in (contains or {}).items():
+        if needle:
+            result = [row for row in result if needle in str(row.get(field, ""))]
+    for field, wanted in (equals or {}).items():
+        if wanted is not None:
+            result = [row for row in result if row.get(field) == wanted]
+    return result
 
 
 def _require(payload: Any, key: str) -> Any:
@@ -66,8 +98,21 @@ class MockErpStore:
     def part_search(self, name: str) -> list[dict[str, Any]]:
         return [dict(row) for row in self._parts.values() if name in row["name"]]
 
-    def part_page(self, current: int, size: int) -> dict[str, Any]:
-        return _page([dict(row) for row in self._parts.values()], current, size)
+    def part_page(
+        self,
+        current: int,
+        size: int,
+        *,
+        name: str = "",
+        category: str = "",
+        supplier_id: int | None = None,
+    ) -> dict[str, Any]:
+        rows = _filter(
+            [dict(row) for row in self._parts.values()],
+            contains={"name": name, "category": category},
+            equals={"supplierId": supplier_id},
+        )
+        return _page(rows, current, size)
 
     def part_by_supplier(self, supplier_id: int) -> list[dict[str, Any]]:
         return [dict(row) for row in self._parts.values() if row["supplierId"] == supplier_id]
@@ -109,8 +154,21 @@ class MockErpStore:
     def supplier_search(self, name: str) -> list[dict[str, Any]]:
         return [dict(row) for row in self._suppliers.values() if name in row["name"]]
 
-    def supplier_page(self, current: int, size: int) -> dict[str, Any]:
-        return _page([dict(row) for row in self._suppliers.values()], current, size)
+    def supplier_page(
+        self,
+        current: int,
+        size: int,
+        *,
+        name: str = "",
+        status: int | None = None,
+        credit_rating: str = "",
+    ) -> dict[str, Any]:
+        rows = _filter(
+            [dict(row) for row in self._suppliers.values()],
+            contains={"name": name, "creditRating": credit_rating},
+            equals={"status": status},
+        )
+        return _page(rows, current, size)
 
     def supplier_create(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -146,8 +204,28 @@ class MockErpStore:
             raise HTTPException(status_code=404, detail=f"库存记录 {inventory_id} 不存在")
         return dict(row)
 
-    def inventory_page(self, current: int, size: int) -> dict[str, Any]:
-        return _page([dict(row) for row in self._inventory.values()], current, size)
+    def inventory_page(
+        self,
+        current: int,
+        size: int,
+        *,
+        part_name: str = "",
+        warehouse_location: str = "",
+    ) -> dict[str, Any]:
+        rows = [dict(row) for row in self._inventory.values()]
+        if part_name:
+            rows = [
+                row
+                for row in rows
+                if part_name in str((row.get("partDetail") or {}).get("name", ""))
+            ]
+        if warehouse_location:
+            rows = [
+                row
+                for row in rows
+                if warehouse_location in str(row.get("warehouseLocation", ""))
+            ]
+        return _page(rows, current, size)
 
     def inventory_all(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._inventory.values()]
@@ -180,8 +258,26 @@ class MockErpStore:
             raise HTTPException(status_code=404, detail=f"订单 {order_id} 不存在")
         return dict(order)
 
-    def order_page(self, current: int, size: int) -> dict[str, Any]:
-        return _page([dict(row) for row in self._orders.values()], current, size)
+    def order_page(
+        self,
+        current: int,
+        size: int,
+        *,
+        order_number: str = "",
+        status: int | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> dict[str, Any]:
+        rows = _filter(
+            [dict(row) for row in self._orders.values()],
+            contains={"orderNumber": order_number},
+            equals={"status": status},
+        )
+        if start_date is not None:
+            rows = [row for row in rows if _as_date(row.get("createTime")) >= start_date]
+        if end_date is not None:
+            rows = [row for row in rows if _as_date(row.get("createTime")) <= end_date]
+        return _page(rows, current, size)
 
     def order_lines(
         self,
