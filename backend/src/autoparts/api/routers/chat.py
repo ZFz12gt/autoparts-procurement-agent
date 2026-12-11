@@ -271,6 +271,9 @@ async def _resume_locked(
     yield start_event(session_id)
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=f"[审批恢复：{decision}]")
+    # 恢复轮不走路由：是人在点按钮，不是模型判任务类型。但 trace 里必须留一笔，
+    # 否则「这条回合为什么没走过路由」在汇总里看起来像丢数据。
+    trace.routed(source="explicit", task_type="approval", review=False)
     try:
         async for frame in _stream(
             context, session_id, Command(resume=decision), turn, trace

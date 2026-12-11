@@ -25,6 +25,28 @@
 供应商已停用 / 多件汇总 / 写操作必须中断）。日常跑正式集，改了工具或提示词之后再跑
 `--extended`——边界集慢一倍，但边界才是线上翻车的地方。
 
+## 没有密钥怎么跑通全链路
+
+`evals/stub_llm.py` 是一个 OpenAI 兼容的替身模型，行为按问题关键词决定（问库存就调
+`inventory_warning`，问下单就调 `order_create`）。它只用来验证「提示词 → 模型 → 工具 →
+信封 → SSE → trace」这条链路是通的，**不参与任何打分**。
+
+```bash
+# 终端 1：容器里的 MCP 与假 ERP
+docker compose up -d mock-erp mcp
+
+# 终端 2：替身模型
+cd backend && uv run python -m evals.stub_llm --port 8899
+
+# 终端 3：把 API 指过去（容器里的服务名换成 127.0.0.1）
+cd backend && LLM_BASE_URL=http://127.0.0.1:8899 DEEPSEEK_API_KEY=sk-stub-1234567890 \
+  ERP_BASE_URL=http://127.0.0.1:8081 MCP_HOST=127.0.0.1 MCP_PORT=9000 \
+  uv run python -m autoparts.api
+```
+
+它替我把三件事验过一遍，其中两件当场抓到了 bug：`llm_base_url` 没传给模型工厂
+（配了网关还在打官方站点）、替身模型跨轮误判（上一轮调过工具，这一轮就再也不调）。
+
 ## 不在 CI 里跑
 
 模型输出有噪声，一条案例偶尔翻车不该阻断合并。评测看趋势，测试看对错。

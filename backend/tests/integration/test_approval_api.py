@@ -135,6 +135,25 @@ async def test_approval_continues_the_same_turn(mcp_server: FastMCP) -> None:
         assert [message.type for message in session.messages] == ["human", "ai"]
 
 
+async def test_resumed_turn_is_recorded_with_an_explicit_route(mcp_server: FastMCP) -> None:
+    """恢复轮不走路由（是人点的按钮），但 trace 里要留一笔。
+
+    不留的话，汇总里这批回合的 route 是空的，看起来像丢数据。
+    """
+    async with api(mcp_server, ordering_model("已下单")) as (client, _store):
+        session_id, events = await start_turn(client)
+        approval_id = last(events)[1]["approvalId"]
+        await vote(client, session_id, approval_id, "approve")
+
+        traces = (await client.get("/api/traces", params={"sessionId": session_id})).json()
+
+    resumed = [item for item in traces["records"] if item["phases"] or item["toolCount"]]
+    assert resumed, traces
+    assert any(
+        (item.get("route") or {}).get("source") == "explicit" for item in traces["records"]
+    ), traces
+
+
 async def test_rejection_skips_the_write_and_finishes_the_turn(mcp_server: FastMCP) -> None:
     async with api(mcp_server, ordering_model("好的，已取消")) as (client, store):
         session_id, events = await start_turn(client)

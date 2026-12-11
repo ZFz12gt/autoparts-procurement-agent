@@ -125,6 +125,7 @@
 - [x] **C74** `fix(agent): 产物通道改成挂载 /output（容器 /tmp 退出即清空）`
 - [x] **C75** `feat(evals): 业务评测补扩展集 18 条（六个边界分支）`
 - [x] **C76** `feat(evals): 补 trace 汇总与技能渐进披露评测`
+- [x] **C77** `fix(agent): 模型工厂漏传 base_url；补替身模型做全链路验收`
 
 ---
 

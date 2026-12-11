@@ -25,6 +25,9 @@ def build_chat_model(profile: LlmProfile, settings: Settings | None = None) -> B
         "max_tokens": profile.max_tokens,
         "streaming": True,
         "api_key": resolved.require_llm_key().get_secret_value(),
+        # 必须显式传：不传的话它只认 OPENAI_BASE_URL / 自己的默认值，
+        # settings 里的 llm_base_url 就成了摆设——配了网关却打到了官方站点。
+        "base_url": resolved.llm_base_url,
     }
     # reasoner 不吃 temperature，传了是噪音：显式不传，而不是传 0 假装调过
     if profile.temperature is not None:
