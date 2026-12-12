@@ -42,14 +42,18 @@ def require_tool_support(profile: LlmProfile) -> None:
     if not profile.supports_tools:
         raise ConfigError(
             f"{profile.model} 不支持工具调用，不能用于 Agent 主循环",
-            hint="主循环用 TOOL_PROFILE（deepseek-chat）；推理轮用 THINKING_PROFILE 且不绑工具",
+            hint="主循环用 TOOL_PROFILE（需 supports_tools=True）；推理轮用 THINKING_PROFILE",
         )
 
 
 def get_tool_model(settings: Settings | None = None) -> BaseChatModel:
     """Agent 主循环用的模型（可绑 23 个工具）。"""
-    require_tool_support(TOOL_PROFILE)
-    return build_chat_model(TOOL_PROFILE, settings)
+    resolved = settings or get_settings()
+    # 只换名字，不换调用姿态：能不能绑工具、温度多少由 profile 说了算，
+    # 所以换成 qwen-plus / kimi-k2 这类兼容模型时，主循环行为仍是同一套。
+    profile = _with_model(TOOL_PROFILE, resolved.llm_model)
+    require_tool_support(profile)
+    return build_chat_model(profile, resolved)
 
 
 def get_thinking_model(
@@ -58,8 +62,19 @@ def get_thinking_model(
     """评审/分析用的模型（不绑工具，单次调用）。
 
     ``model`` 来自 ``harness.yaml: review.model``：评审是一次性的打分调用，没有必须
-    用推理模型的理由，换成便宜的对话模型是实打实的省钱。其余参数（温度、max_tokens、
-    不绑工具）跟随 THINKING_PROFILE——只换模型名，不换调用姿态。
+    用推理模型的理由，换成便宜的对话模型是实打实的省钱。它没写具体名字时，才看
+    ``LLM_THINKING_MODEL``——流程配置的优先级高于部署配置。
+    其余参数（温度、max_tokens、不绑工具）跟随 THINKING_PROFILE：只换模型名，不换调用姿态。
     """
-    profile = THINKING_PROFILE if not model else replace(THINKING_PROFILE, model=model)
-    return build_chat_model(profile, settings)
+    resolved = settings or get_settings()
+    profile = _with_model(THINKING_PROFILE, model or resolved.llm_thinking_model)
+    return build_chat_model(profile, resolved)
+
+
+def _with_model(profile: LlmProfile, model: str | None) -> LlmProfile:
+    """把 profile 里的模型名换成配置值；没配就原样返回。
+
+    不用把模型名做成字段级自由配置：``supports_tools`` 与 ``temperature`` 不能从
+    一个字符串推导出来，能力声明必须留在代码里（见 ``agent/config.py``）。
+    """
+    return profile if not model else replace(profile, model=model)

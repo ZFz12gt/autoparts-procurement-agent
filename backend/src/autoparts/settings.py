@@ -129,7 +129,15 @@ class Settings(BaseSettings):
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
     # 需要模型的地方显式调 ``require_llm_key()``，缺了就在那个进程启动时报错。
     deepseek_api_key: SecretStr | None = None
+    # 只要目标宿主持 OpenAI 兼容协议，换家只需改这两行：base_url 指到它，
+    # 变量名里的 deepseek 是历史包袱，值是别家的 key 也能用。
     llm_base_url: str = "https://api.deepseek.com"
+    #: 主循环模型名。留空 = ``TOOL_PROFILE`` 的实现默认值（deepseek-chat）。
+    #: 换成别家的名字时，调用姿态（温度、max_tokens、可绑工具）仍沿用 TOOL_PROFILE。
+    llm_model: str | None = None
+    #: 评审/分析模型名。留空 = ``THINKING_PROFILE`` 默认；
+    #: ``harness.yaml: review.model`` 写了具体名字时以那份为准（那是流程配置）。
+    llm_thinking_model: str | None = None
 
     # ---------- ERP 后端 ----------
     erp_base_url: str = "http://127.0.0.1:8081"
@@ -177,6 +185,14 @@ class Settings(BaseSettings):
             raise ValueError("必须以 http:// 或 https:// 开头")
         return candidate.rstrip("/")
 
+    @field_validator("llm_model", "llm_thinking_model")
+    @classmethod
+    def _blank_model_is_default(cls, value: str | None) -> str | None:
+        # 留空/纯空白 = 用实现里的默认模型名（compose 里 ${LLM_MODEL:-} 就是空串）
+        if value is None or not value.strip():
+            return None
+        return value.strip()
+
     @field_validator("mcp_host")
     @classmethod
     def _check_not_blank(cls, value: str) -> str:
@@ -219,6 +235,8 @@ class Settings(BaseSettings):
             "app_env": self.app_env,
             "log_level": self.log_level,
             "llm_base_url": self.llm_base_url,
+            "llm_model": self.llm_model or "default",
+            "llm_thinking_model": self.llm_thinking_model or "default",
             "deepseek_api_key": "***" if self.deepseek_api_key is not None else "",
             "erp_base_url": self.erp_base_url,
             "erp_timeout_seconds": self.erp_timeout_seconds,

@@ -65,6 +65,9 @@ services:
       ERP_BASE_URL: http://mock-erp:8081
       # 故意给一个明显是占位符的值：留空会被配置校验拒绝，报错信息反而不如这句清楚
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-not-configured}
+      # 换模型不用改镜像：宿主导出这两个变量即可，留空 = 代码里的默认模型名
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_THINKING_MODEL: ${LLM_THINKING_MODEL:-}
       MONGO_URI: mongodb://mongo:27017
       MONGO_DB: autoparts
     ports:

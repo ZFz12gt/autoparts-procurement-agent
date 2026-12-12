@@ -124,6 +124,10 @@ npm run dev                   # http://localhost:3000
 
 没有密钥也能跑工具链：MCP Server 与假 ERP 不调模型，只有 API/Agent 进程需要 `DEEPSEEK_API_KEY`。
 
+换模型不用改代码：只要宿主支持 OpenAI 兼容协议，`LLM_BASE_URL` 指过去、`LLM_MODEL`
+写上模型名即可（变量名里的 `deepseek` 是历史包袂；`LLM_MODEL` 必须是能绑工具的模型，
+`LLM_THINKING_MODEL` 用于评审、随便便宜的对话模型）。完整清单见 `backend/.env.example`。
+
 ### 一条命令起整套（Docker）
 
 ```bash

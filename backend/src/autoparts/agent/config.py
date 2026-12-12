@@ -10,6 +10,10 @@
 如果只用一个模型名 + 按需改 temperature，混用会在 ``bind_tools()`` 那一刻才炸，
 而且炸在 Agent 循环深处；所以把「这个模型能不能绑工具」变成 profile 上的显式字段，
 在构造前就判断掉。
+
+模型名本身可以被环境变量覆盖（``LLM_MODEL`` / ``LLM_THINKING_MODEL``，见 settings.py）：
+只要目标宿主持 OpenAI 兼容协议，换成别家的模型名不用改代码。但**能力声明不能**——
+``supports_tools`` / ``temperature`` 推导不出来，所以它们永远留在这里。
 """
 
 from __future__ import annotations
