@@ -214,11 +214,7 @@ class MockErpStore:
     ) -> dict[str, Any]:
         rows = [dict(row) for row in self._inventory.values()]
         if part_name:
-            rows = [
-                row
-                for row in rows
-                if part_name in str((row.get("partDetail") or {}).get("name", ""))
-            ]
+            rows = [row for row in rows if part_name in str(row.get("partName", ""))]
         if warehouse_location:
             rows = [
                 row
