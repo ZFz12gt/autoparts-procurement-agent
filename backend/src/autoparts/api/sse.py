@@ -63,8 +63,13 @@ __all__ = [
 #: 工具返回的预览长度：前端工具卡片只显示一小段，全文留在服务端日志里
 PREVIEW_LIMIT = 600
 
-#: ``tool_result`` 正文上限。比 preview 宽一点：前端展开卡片时用这份。
-RESULT_LIMIT = 2000
+#: ``tool_result`` 正文上限。比 preview 宽很多：前端展开卡片、以及从 JSON 里
+#: 解析表单/图表/产物都要用这份。
+#:
+#: 必须与模型看到的额度（``TOOL_RESULT_MAX_CHARS``，默认 8000）⻒齐：
+#: 之前这里是 2000，结果就是「模型已经拿到完整表单、用户却什么也没看到」——
+#: 被截断的 JSON 既解析不出表单，也不会报错，界面只好默默退回一张工具卡片。
+RESULT_LIMIT = 8000
 
 
 def encode(event_name: str, data: dict[str, Any]) -> str:
@@ -145,7 +150,11 @@ def tool_start_event(name: str, arguments: Any, tool_id: str = "") -> str:
 
 
 def tool_result_event(name: str, output: str, tool_id: str = "") -> str:
-    """工具返回的正文（比 preview 长）。前端展开卡片时读它。"""
+    """工具返回的正文（比 preview 长）。前端展开卡片时读它。
+
+    ``truncated=true`` 意味着**不能当 JSON 解析**：前端要放弃解析、只展示文本。
+    宁可少渲染一张卡片，也不要拿半截 JSON 去画一张错卡。
+    """
     return encode(
         "tool_result",
         {

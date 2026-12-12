@@ -33,6 +33,11 @@ _NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 #: 一张表单最多问几个字段。超过这个数，用户看到的是一份问卷，不是一次对话。
 MAX_FIELDS = 6
 
+#: ``kind=enum`` 最多给几个选项。下拉框里塞 56 个「品牌+车型+价格」的长串，
+#: 既选不动（每项都要拉到底），也会把工具返回撑过展示预算。
+#: 候选真的很多时，正确做法是改用 text 控件 + 在 hint 里给例子（让用户输编码）。
+MAX_OPTIONS = 12
+
 _FIELD_KINDS = ("text", "number", "date", "enum")
 
 
@@ -81,6 +86,11 @@ def parse_fields(fields: Sequence[FieldSpec]) -> list[FieldSpec]:
             problems.append(f"{where}.label 不能为空")
         if spec.kind == "enum" and len([item for item in spec.options if item.strip()]) < 2:
             problems.append(f"{where}.options 在 kind=enum 时至少要有两个选项")
+        if spec.kind == "enum" and len(spec.options) > MAX_OPTIONS:
+            problems.append(
+                f"{where}.options 最多 {MAX_OPTIONS} 项（现在是 {len(spec.options)} 项）；"
+                "候选更多时改用 kind=text，把几个例子写进 hint 让用户输名称或编码"
+            )
         if spec.kind != "enum" and spec.options:
             problems.append(f"{where}.options 只能用于 kind=enum")
 
