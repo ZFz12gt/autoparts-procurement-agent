@@ -10,6 +10,7 @@ runtime:
   network: true
   params:
     url:
+      type: string
       required: true
 ---
 

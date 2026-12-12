@@ -420,6 +420,25 @@ def test_output_and_mount_can_coexist(tmp_path: Path) -> None:
     assert f"{tmp_path}:/skill:ro" in argv
 
 
+def test_shell_interpreter_gets_positional_args(tmp_path: Path) -> None:
+    """``bash -s`` 后面的第一个参数会变成 $0，必须带 ``--`` 参数才落到 $1。"""
+    argv = DockerSandbox().argv("--url", "https://x", interpreter="bash")
+
+    assert argv[-5:] == ["bash", "-s", "--", "--url", "https://x"]
+
+
+async def test_declared_deadline_overrides_the_default() -> None:
+    """技能自己声明的超时优先：抓网页 30 秒和算账 5 秒不是同一个量级。"""
+    runner = FakeRunner(stdout="ok")
+    sandbox = DockerSandbox(timeout=5.0, runner=runner)
+
+    await sandbox.run("print(1)")
+    assert runner.deadline == 5.0
+
+    await sandbox.run("print(1)", deadline=30.0)
+    assert runner.deadline == 30.0
+
+
 async def test_pool_refuses_to_mount(tmp_path: Path) -> None:
     """复用的容器不重启，挂载加不进去：要明确报错，而不是悄悄忽略。"""
     from autoparts.agent.sandbox_pool import SandboxPool

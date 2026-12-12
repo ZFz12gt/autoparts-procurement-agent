@@ -11,13 +11,17 @@ import json
 from pathlib import Path
 
 import pytest
+from langchain_core.messages import SystemMessage
 
 from autoparts.agent.artifacts import InMemoryArtifactStore
 from autoparts.agent.sandbox import SandboxFile
 from autoparts.agent.skills import (
     CATALOG_LIMIT,
-    MAX_BODY,
+    DOCUMENT_LIMIT,
     READ_TOOL,
+    SKILLS_SLOT,
+    SkillCatalogMiddleware,
+    SkillLibrary,
     SkillResult,
     SkillRun,
     index_prompt,
@@ -133,13 +137,15 @@ def test_duplicate_names_keep_the_first(tmp_path: Path) -> None:
     assert skill.description == "第一份"
 
 
-def test_body_is_capped(tmp_path: Path) -> None:
-    """手册再长也不该一次吃掉半张上下文。"""
-    write(tmp_path, "long.md", "---\nname: long\ndescription: 长\n---\n" + "字" * (MAX_BODY + 500))
+def test_oversized_body_is_skipped_not_truncated(tmp_path: Path) -> None:
+    """超限要报不要截：按半份手册办事比没有手册更危险。"""
+    write(
+        tmp_path,
+        "long.md",
+        "---\nname: long\ndescription: 长\n---\n" + "字" * (DOCUMENT_LIMIT + 500),
+    )
 
-    (skill,) = load_skills(tmp_path)
-
-    assert len(skill.body) == MAX_BODY
+    assert load_skills(tmp_path) == ()
 
 
 def test_one_broken_file_does_not_block_the_others(tmp_path: Path) -> None:
@@ -147,6 +153,39 @@ def test_one_broken_file_does_not_block_the_others(tmp_path: Path) -> None:
     write(tmp_path, "bad.md", "没有 front-matter")
 
     assert [skill.name for skill in load_skills(tmp_path)] == ["good"]
+
+
+def test_nested_layout_is_loaded(tmp_path: Path) -> None:
+    """按品类分子目录是常见的组织方式：只认一层等于把一个目录结构问题变成代码问题。"""
+    home = tmp_path / "procurement" / "price-check"
+    home.mkdir(parents=True)
+    (home / "SKILL.md").write_text(skill_md(name="price-check"), encoding="utf-8")
+    (home / "template.csv").write_text("型号,数量\n", encoding="utf-8")
+
+    (skill,) = load_skills(tmp_path)
+
+    assert skill.name == "price-check"
+    assert skill.resources == ("template.csv",)
+
+
+def test_markdown_beside_skill_md_is_a_resource(tmp_path: Path) -> None:
+    """技能目录里的参考文档不是技能，否则一个目录会变成两个条目。"""
+    home = tmp_path / "bundle"
+    home.mkdir()
+    (home / "SKILL.md").write_text(skill_md(name="bundle"), encoding="utf-8")
+    (home / "notes.md").write_text("参考：型号清单", encoding="utf-8")
+
+    (skill,) = load_skills(tmp_path)
+
+    assert skill.resources == ("notes.md",)
+
+
+def test_hidden_directories_are_skipped(tmp_path: Path) -> None:
+    hidden = tmp_path / ".cache"
+    hidden.mkdir()
+    (hidden / "stray.md").write_text(skill_md(name="stray"), encoding="utf-8")
+
+    assert load_skills(tmp_path) == ()
 
 
 # ---------------------------------------------------------------- 索引与工具
@@ -432,6 +471,7 @@ def test_run_skill_passes_the_script_and_args_to_the_runner(tmp_path: Path) -> N
     )
 
     assert payload["data"]["output"] == "抓完了"
+    assert payload["data"]["truncated"] is False
     # 脚本内容走 stdin（容器里没有那个文件），参数走 argv
     assert seen[0].script.startswith("print('脚本跑起来了')")
     assert seen[0].argv == ("--url", "https://x")
@@ -606,3 +646,214 @@ def test_index_is_complete_when_it_fits(tmp_path: Path) -> None:
 
     assert "builtin/bundle" in prompt
     assert "目录显示" not in prompt
+
+
+# ---------------------------------------------------------------- runtime 契约
+
+
+def test_declared_interpreter_and_timeout_reach_the_runner(tmp_path: Path) -> None:
+    """解释器与超时都来自技能文件：抓网页和算账不是同一个量级，模型改不了。"""
+    write_bundle(
+        tmp_path,
+        runtime="runtime:\n  entry: run.py\n  interpreter: python3\n  timeout: 45\n",
+    )
+    seen: list[SkillRun] = []
+
+    async def runner(run: SkillRun) -> SkillResult:
+        seen.append(run)
+        return SkillResult(0, "ok")
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+    asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle"}))
+
+    assert seen[0].interpreter == "python3"
+    assert seen[0].timeout == 45.0
+
+
+def test_invalid_runtime_only_disables_execution(tmp_path: Path) -> None:
+    """写坏了只让这份技能不可执行：正文仍然可读，不连累进程（但要记 ERROR）。"""
+    write_bundle(tmp_path, runtime="runtime:\n  entry: run.py\n  timeout: 99999\n")
+
+    (skill,) = load_skills(tmp_path)
+
+    assert skill.runtime is None
+    assert "按步骤做" in skill.body
+
+
+def test_params_are_typed_and_defaulted(tmp_path: Path) -> None:
+    """参数类型与默认值来自技能声明：模型只给值，不给形状。"""
+    write_bundle(
+        tmp_path,
+        runtime=(
+            "runtime:\n  entry: run.py\n  params:\n"
+            "    url: {type: string, required: true}\n"
+            "    limit: {type: integer, default: 10}\n"
+            "    verbose: {type: boolean, default: false}\n"
+        ),
+    )
+    seen: list[SkillRun] = []
+
+    async def runner(run: SkillRun) -> SkillResult:
+        seen.append(run)
+        return SkillResult(0, "ok")
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+    asyncio.run(tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {"url": "https://x"}}))
+    assert seen[0].argv == ("--url", "https://x", "--limit", "10")
+
+    asyncio.run(
+        tools["run_skill"].ainvoke(
+            {"skill_id": "bundle", "params": {"url": "https://x", "verbose": True}}
+        )
+    )
+    assert seen[1].argv[-1] == "--verbose"  # 布尔为真才是开关，为假干脆不出现
+
+
+def test_wrong_param_type_is_rejected(tmp_path: Path) -> None:
+    write_bundle(
+        tmp_path,
+        runtime=("runtime:\n  entry: run.py\n  params:\n    limit: {type: integer}\n"),
+    )
+
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok")
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    with pytest.raises(ParamError):
+        asyncio.run(
+            tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {"limit": "10 条"}})
+        )
+
+
+def test_string_param_must_be_a_string(tmp_path: Path) -> None:
+    write_bundle(
+        tmp_path, runtime="runtime:\n  entry: run.py\n  params:\n    url: {required: true}\n"
+    )
+
+    async def runner(_run: SkillRun) -> SkillResult:
+        return SkillResult(0, "ok")
+
+    tools = {tool.name: tool for tool in skill_tools(load_skills(tmp_path), runner=runner)}
+
+    # 值类型不对就报错，而不是 str() 一下塞进命令行
+    with pytest.raises(ParamError):
+        asyncio.run(
+            tools["run_skill"].ainvoke({"skill_id": "bundle", "params": {"url": ["https://x"]}})
+        )
+
+
+# ---------------------------------------------------------------- 资源边界
+
+
+def test_resource_in_a_subdirectory_is_readable(tmp_path: Path) -> None:
+    """资源可以放在子目录里：一层 iterdir 会把「模板/样例分目录」逼成「平铺在一起」。"""
+    write_bundle(tmp_path)
+    templates = tmp_path / "bundle" / "templates"
+    templates.mkdir()
+    (templates / "quote.csv").write_text("型号,单价\n", encoding="utf-8")
+
+    (skill,) = load_skills(tmp_path)
+    tools = tools_of(load_skills(tmp_path))
+
+    assert "templates/quote.csv" in skill.resources
+    payload = json.loads(
+        tools["read_skill_resource"].invoke(
+            {"skill_id": "bundle", "path": "templates/quote.csv"}
+        )
+    )
+    assert "单价" in payload["data"]["content"]
+
+
+def test_resource_over_the_size_limit_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """资源是给模型看的样例，不是数据仓库：超限报错，不要闷头读进来。"""
+    import autoparts.agent.skills as module
+
+    write_bundle(tmp_path)
+    monkeypatch.setattr(module, "RESOURCE_LIMIT", 4)
+    tools = tools_of(load_skills(tmp_path))
+
+    with pytest.raises(ParamError):
+        tools["read_skill_resource"].invoke({"skill_id": "bundle", "path": "template.csv"})
+
+
+def test_symlinked_resource_is_not_listed(tmp_path: Path) -> None:
+    """符号链接指到技能目录外就等于绕过了整份资源白名单。"""
+    write_bundle(tmp_path)
+    outside = tmp_path / "outside.csv"
+    outside.write_text("不该被读到\n", encoding="utf-8")
+    try:
+        (tmp_path / "bundle" / "link.csv").symlink_to(outside)
+    except (OSError, NotImplementedError):  # Windows 上需要额外权限
+        pytest.skip("这个环境建不了符号链接")
+
+    (skill,) = load_skills(tmp_path)
+
+    assert "link.csv" not in skill.resources
+
+
+# ---------------------------------------------------------------- 热更新与注入
+
+
+class FakeRequest:
+    """够用的 ModelRequest 替身：只需要 system_message 和 override。"""
+
+    def __init__(self, system_message: SystemMessage | None = None) -> None:
+        self.system_message = system_message
+
+    def override(self, *, system_message: SystemMessage | None = None) -> FakeRequest:
+        return FakeRequest(system_message)
+
+
+def render(middleware: SkillCatalogMiddleware, system: str) -> str:
+    """跑一次 wrap_model_call，返回模型实际看到的系统提示。"""
+    seen: dict[str, FakeRequest] = {}
+
+    def handler(request: FakeRequest) -> str:
+        seen["request"] = request
+        return "answer"
+
+    middleware.wrap_model_call(FakeRequest(SystemMessage(content=system)), handler)
+    message = seen["request"].system_message
+    assert message is not None
+    assert isinstance(message.content, str)
+    return message.content
+
+
+def test_middleware_fills_the_skills_slot(tmp_path: Path) -> None:
+    write(tmp_path, "demo.md", skill_md(name="demo"))
+
+    text = render(SkillCatalogMiddleware(SkillLibrary(tmp_path)), f"你是助手\n{SKILLS_SLOT}\n")
+
+    assert "builtin/demo" in text
+    assert SKILLS_SLOT not in text
+    assert "正文内容" not in text  # 塞进提示词的仍然只有索引
+
+
+def test_middleware_leaves_prompts_without_the_slot_alone(tmp_path: Path) -> None:
+    write(tmp_path, "demo.md", skill_md())
+
+    assert render(SkillCatalogMiddleware(SkillLibrary(tmp_path)), "你是助手") == "你是助手"
+
+
+def test_library_sees_a_skill_added_later(tmp_path: Path) -> None:
+    """技能是运行期资产：加一份手册不该需要重启进程。"""
+    library = SkillLibrary(tmp_path)
+    assert "builtin/late" not in index_prompt(library())
+
+    write(tmp_path, "late.md", skill_md(name="late"))
+
+    assert "builtin/late" in index_prompt(library())
+
+
+def test_tools_share_the_library_so_new_skills_are_reachable(tmp_path: Path) -> None:
+    """索引与工具目录必须共用一份 provider：否则新技能只出现在索引里，读不到。"""
+    library = SkillLibrary(tmp_path)
+    tools = {tool.name: tool for tool in skill_tools(library)}
+
+    write(tmp_path, "late.md", skill_md(name="late"))
+
+    payload = json.loads(tools["read_skill"].invoke({"skill_id": "builtin/late"}))
+    assert "正文内容" in payload["data"]["content"]

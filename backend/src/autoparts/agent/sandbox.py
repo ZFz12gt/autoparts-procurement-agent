@@ -231,6 +231,17 @@ async def _run_process(
 MAX_CONCURRENT = 2
 
 
+def _stdin_command(interpreter: str) -> list[str]:
+    """把解释器启动命令拼成「从 stdin 读脚本」的形式。
+
+    python 是 ``python -``；shell 要想让参数落进 ``$1``，必须带 ``-s --``
+    （``bash -s`` 后面的第一个参数会被当成 ``$0``，那是很难发现的一类错位）。
+    """
+    if interpreter in ("bash", "sh"):
+        return [interpreter, "-s", "--"]
+    return [interpreter, "-"]
+
+
 class DockerSandbox:
     """一次一个容器的执行器。容器参数就是安全边界，改之前先想清楚。
 
@@ -271,6 +282,7 @@ class DockerSandbox:
         output_dir: str | None = None,
         mount: tuple[Path, str] | None = None,
         workdir: Path | None = None,
+        interpreter: str = "python",
     ) -> list[str]:
         """容器启动命令。``output_dir`` 给定时把宿主目录挂到 /output——产物通道。
 
@@ -294,7 +306,7 @@ class DockerSandbox:
             *volumes,
             *(["-w", WORKSPACE_DIR] if workdir is not None else []),
             *lockdown_args(network=self._network, seccomp=self._seccomp),
-            self._image, "python", "-", *args,
+            self._image, *_stdin_command(interpreter), *args,
         ]
 
     async def run(
@@ -306,6 +318,8 @@ class DockerSandbox:
         collect: bool | None = None,
         mount: tuple[Path, str] | None = None,
         workdir: Path | None = None,
+        interpreter: str = "python",
+        deadline: float | None = None,
     ) -> SandboxResult:
         if network and not self._network:
             # 网络是构造期决定的：想联网就得建一个带网络的执行器，不能在这里临时放开
@@ -319,7 +333,7 @@ class DockerSandbox:
             with record(reused=False, collect=wants_files) as stats:
                 try:
                     result = await self._run_one(
-                        code, args, wants_files, mount, workdir
+                        code, args, wants_files, mount, workdir, interpreter, deadline
                     )
                 except Exception:
                     # 计数后就抛：这里不处理任何异常，只是不能让它漏出指标
@@ -336,21 +350,31 @@ class DockerSandbox:
         collect: bool,
         mount: tuple[Path, str] | None = None,
         workdir: Path | None = None,
+        interpreter: str = "python",
+        deadline: float | None = None,
     ) -> SandboxResult:
         """执行一次。``collect`` 时多挂一个宿主目录并读回里面的文件。"""
         output_dir = tempfile.mkdtemp(prefix="autoparts-out-") if collect else None
+        # 技能可以在 front-matter 里声明自己的超时：一次抓网页和一次算账不是同一个量级
+        budget = self._timeout if deadline is None else deadline
         try:
             exit_code, out, err = await self._runner(
-                self.argv(*args, output_dir=output_dir, mount=mount, workdir=workdir),
+                self.argv(
+                    *args,
+                    output_dir=output_dir,
+                    mount=mount,
+                    workdir=workdir,
+                    interpreter=interpreter,
+                ),
                 code,
-                self._timeout,
+                budget,
             )
             files = _read_files(Path(output_dir), exit_code) if output_dir else ()
         except TimeoutError as exc:
             # 单独计入 timeouts：失败里混着超时和真错，而这两种的处置完全不同
             STATS.timeouts += 1
             raise BusinessError(
-                f"沙箱执行超时（{self._timeout} 秒）",
+                f"沙箱执行超时（{budget:g} 秒）",
                 hint="检查是否写了死循环；换个更小的计算范围再试",
             ) from exc
         except FileNotFoundError as exc:

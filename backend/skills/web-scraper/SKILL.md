@@ -10,9 +10,11 @@ runtime:
   network: true
   params:
     url:
+      type: string
       required: true
     limit:
-      required: false
+      type: integer
+      default: 20
 ---
 
 # 网页抓取
