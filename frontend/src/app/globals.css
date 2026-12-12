@@ -560,6 +560,114 @@ body {
   line-height: 1.5;
 }
 
+/* 审批卡的人话字段：两列式键值，值靠右对齐，金额才看得出量级 */
+.card-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px 20px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+}
+
+.card-fields .kv {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.card-fields .k {
+  color: var(--muted);
+  font-size: 11.5px;
+  letter-spacing: 0.2px;
+}
+
+.card-fields .v {
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+/* 明细表：单元格要有内边距，数字列右对齐——否则「数量 5 单价 ¥385」会挤成一串 */
+.approval-lines {
+  margin: 0;
+}
+
+.approval-lines table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.approval-lines th,
+.approval-lines td {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* 数量/单价/金额 一律靠右：左对齐的数字列得用眼睛找小数点 */
+.approval-lines th:nth-child(n + 2),
+.approval-lines td:nth-child(n + 2) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.approval-lines th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.approval-lines tfoot td {
+  padding: 10px 14px;
+  border-bottom: none;
+  font-weight: 600;
+  background: rgba(251, 191, 36, 0.07);
+}
+
+.approval-lines tfoot td:first-child {
+  color: var(--muted);
+  font-weight: 500;
+  text-align: right;
+}
+
+.raw-args {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.raw-args summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.raw-args summary:hover {
+  color: var(--text);
+}
+
+.raw-args pre {
+  margin: 8px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 一句风险提示：批准是写操作，得说清后果 */
+.card-note {
+  margin: 0;
+  font-size: 12px;
+  color: #fbbf24;
+}
+
 .mono {
   font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
 }

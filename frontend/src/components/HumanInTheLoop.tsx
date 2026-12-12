@@ -11,6 +11,7 @@
 import { useState } from "react";
 
 import { composeAnswer, validate, type FormSpec } from "@/lib/form";
+import { describeApproval } from "@/lib/approval";
 import type { PendingApproval } from "@/lib/turn";
 import type { PendingInterrupt } from "@/lib/types";
 
@@ -23,20 +24,69 @@ export function ApprovalCard({
   disabled: boolean;
   onDecide: (decision: "approve" | "reject") => void;
 }) {
+  const view = describeApproval(pending.args);
+
   return (
     <div className="card approval" role="group" aria-label="待审批操作">
       <div className="card-head">
         <span className="tag">需要确认</span>
         <span className="card-title">{pending.reason}</span>
       </div>
-      <dl className="card-body">
-        <dt>工具</dt>
-        <dd className="mono">{pending.tool}</dd>
-        <dt>参数</dt>
-        <dd>
-          <pre>{prettyArgs(pending.args)}</pre>
-        </dd>
-      </dl>
+
+      {/* 采购员要看的是买什么、多少、多少钱，不是蛇形字段名加裸 JSON */}
+      {view.fields.length > 0 ? (
+        <div className="card-fields">
+          {view.fields.map((field) => (
+            <div key={field.label} className="kv">
+              <span className="k">{field.label}</span>
+              <span className="v">{field.value}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {view.lines.length > 0 ? (
+        <div className="table-wrap approval-lines">
+          <table>
+            <thead>
+              <tr>
+                <th>零部件</th>
+                <th>数量</th>
+                <th>单价</th>
+                <th>金额</th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.lines.map((line, index) => (
+                <tr key={`${line.part}-${index}`}>
+                  <td>{line.part}</td>
+                  <td>{line.quantity}</td>
+                  <td>{line.unitPrice}</td>
+                  <td>{line.amount}</td>
+                </tr>
+              ))}
+            </tbody>
+            {view.total ? (
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>合计</td>
+                  <td>{view.total}</td>
+                </tr>
+              </tfoot>
+            ) : null}
+          </table>
+        </div>
+      ) : null}
+
+      <details className="raw-args">
+        <summary>
+          <span className="mono">{pending.tool}</span> 原始参数
+        </summary>
+        <pre>{view.raw}</pre>
+      </details>
+
+      <p className="card-note">批准后会在 ERP 里真实写入，无法撤销。</p>
+
       <div className="card-actions">
         <button
           type="button"
@@ -130,15 +180,6 @@ export function MissingForm({
       </div>
     </div>
   );
-}
-
-/** 参数是模型给的任意结构：能缩进就缩进，缩不动就原样显示。 */
-function prettyArgs(args: unknown): string {
-  try {
-    return JSON.stringify(args, null, 2) ?? String(args);
-  } catch {
-    return String(args);
-  }
 }
 
 /** 补字段的顶层字段 ↔ 界面标签。后端 problems 里的 field 就是这些键。 */
