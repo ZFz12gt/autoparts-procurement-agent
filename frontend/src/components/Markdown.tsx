@@ -19,10 +19,28 @@ function ExternalLink({ node: _node, ...props }: ComponentPropsWithoutRef<"a"> &
   return <a {...props} target="_blank" rel="noreferrer" />;
 }
 
+/**
+ * 表格包一层可滚容器。直接给 <table> 写 `overflow-x` 需要配 `display:block`，
+ * 而那会把表格布局降成块布局：列宽塌到单字宽，短字段变成竖排。
+ */
+function ScrollableTable({
+  node: _node,
+  ...props
+}: ComponentPropsWithoutRef<"table"> & { node?: unknown }) {
+  return (
+    <div className="table-wrap">
+      <table {...props} />
+    </div>
+  );
+}
+
 export default function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: ExternalLink }}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{ a: ExternalLink, table: ScrollableTable }}
+      >
         {text}
       </ReactMarkdown>
     </div>

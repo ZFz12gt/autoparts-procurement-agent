@@ -27,18 +27,20 @@ body {
 }
 
 .shell {
-  max-width: 860px;
+  /* 整个页面是一个固定高度的应用壳：只有消息区和侧栏内部滚动，
+     否则长表格一出现就连页面一起横向滚 */
+  width: min(1280px, 100%);
   margin: 0 auto;
-  padding: 32px 20px 48px;
-  min-height: 100vh;
+  padding: 18px 20px 20px;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
 }
 
 .header h1 {
-  margin: 0 0 6px;
-  font-size: 22px;
+  margin: 0 0 4px;
+  font-size: 19px;
   letter-spacing: 0.2px;
 }
 
@@ -50,6 +52,7 @@ body {
 
 .panel {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -61,13 +64,15 @@ body {
 
 .messages {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
-  min-height: 320px;
-  max-height: 62vh;
-  padding-right: 4px;
+  overflow-x: hidden;
+  padding-right: 6px;
+  /* 横向滚动只发生在表格自己身上，不要让整个消息区跟着横滚 */
+  scrollbar-gutter: stable;
 }
 
 .bubble {
@@ -88,6 +93,9 @@ body {
 
 .bubble.assistant {
   align-self: flex-start;
+  /* 回答里经常有表格/代码块，限制在 78% 会把表格压成一列一列竖排的文字 */
+  max-width: 100%;
+  width: fit-content;
   background: #1f2430;
   border: 1px solid var(--border);
 }
@@ -157,24 +165,45 @@ body {
   background: none;
 }
 
-/* 表格必须能横向滚：采购对比表一晃就十列，撑破气泡比截断更难读。 */
-.md table {
-  display: block;
+/* 表格必须能横向滚：采购对比表一晃就十列，撑破气泡比截断更难读。
+   包一层容器而不是让 <table> 自己 overflow：`display:block` 会把表格布局降级，
+   列会被压到只有一个字宽（“现有库存”竖着摞三行）。 */
+.table-wrap {
   margin: 0 0 8px;
-  border-collapse: collapse;
-  font-size: 14px;
   overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.md table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
 }
 
 .md th,
 .md td {
-  padding: 4px 8px;
-  border: 1px solid var(--border);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  /* 短字段（数量、金额、状态）不该被拆成竖排；长文本列允许换行 */
+  white-space: nowrap;
   text-align: left;
 }
 
 .md th {
-  background: rgba(255, 255, 255, 0.04);
+  position: sticky;
+  top: 0;
+  background: #232936;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.md tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.md tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .md blockquote {
@@ -193,19 +222,23 @@ body {
   display: flex;
   gap: 10px;
   align-items: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 
 .composer textarea {
   flex: 1;
-  resize: vertical;
-  min-height: 52px;
-  padding: 10px 12px;
+  resize: none;
+  min-height: 46px;
+  max-height: 160px;
+  padding: 11px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: #12151c;
   color: var(--text);
   font-size: 15px;
   font-family: inherit;
+  line-height: 1.5;
 }
 
 .composer textarea:focus {
@@ -415,8 +448,8 @@ body {
 
 /* ---------- 人工介入卡片（审批 / 补全） ---------- */
 .card {
-  align-self: flex-start;
-  width: min(100%, 560px);
+  align-self: stretch;
+  width: min(100%, 680px);
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #12151c;
@@ -429,6 +462,37 @@ body {
 .card.approval {
   border-color: #7c5a12;
   background: #1a1710;
+  /* 审批卡是这一屏唯一需要人动手的东西：钉在消息区底部，
+     无论用户往上翻了多远都不会错过；消息区滚动，它不跟着跑 */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  box-shadow: 0 -12px 24px -12px rgba(0, 0, 0, 0.9);
+}
+
+.card.approval .card-head {
+  align-items: center;
+}
+
+.card.approval .tag {
+  animation: approval-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes approval-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.12);
+  }
+}
+
+/* 尊重系统的「减少动态效果」设置：脉冲去掉，但卡片照样得有人点 */
+@media (prefers-reduced-motion: reduce) {
+  .card.approval .tag {
+    animation: none;
+  }
 }
 
 .card.form {
@@ -569,10 +633,12 @@ body {
 
 /* ---------- 工作台布局：左历史 + 右对话 ---------- */
 .workspace {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 
 @media (max-width: 780px) {
@@ -581,7 +647,7 @@ body {
   }
 
   .sidebar {
-    max-height: 260px;
+    max-height: 220px;
   }
 }
 
@@ -593,7 +659,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
-  max-height: 72vh;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -881,4 +947,37 @@ body {
 .line-row input {
   flex: 1;
   min-width: 0;
+}
+
+/* ---------- 细节：滚动条与键盘焦点 ---------- */
+/* 默认的浅色滚动条在深色底上太跳；细一点，和边框同色系 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #39404e transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #39404e;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 键盘用户要看得见焦点在哪：默认的 outline 被 border-radius 盖住了 */
+button:focus-visible,
+textarea:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
