@@ -31,6 +31,7 @@ from functools import wraps
 from inspect import signature
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
@@ -221,7 +222,7 @@ def _dump_artifact(name: str, text: str, budget: Budget) -> list[dict[str, Any]]
         return None
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{name}-{int(time.time() * 1000)}.json"
+        path = directory / f"{name}-{uuid4().hex[:8]}.json"
         path.write_text(text, encoding="utf-8")
         return [{"name": name, "path": str(path), "bytes": len(text.encode("utf-8"))}]
     except OSError as exc:
