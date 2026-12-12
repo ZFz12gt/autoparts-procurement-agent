@@ -107,7 +107,7 @@ DEEPSEEK_API_KEY=sk-... docker compose up --build
 四个服务共用一个后端镜像（依赖完全相同，拆开只会让三个镜像慢慢漂），
 `api` 用 `--network` 里的服务名连 `mcp`、`mcp` 连 `mock-erp`；前端在**构建期**注入 API 地址
 （`NEXT_PUBLIC_*` 会被内联，运行期再设无效）。不配密钥时 `api` 会启动失败并打印原因，
-其余三个照常可跑——compose 文件的结构本身有契约测试盯着（`tests/contract/test_compose.py`）。
+其余三个照常可跑。
 
 ## 质量门禁
 
@@ -118,8 +118,8 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 
 | 门禁 | 现状 |
 | --- | --- |
-| 后端测试 | 14 个测试文件，覆盖信封、工具契约、Harness、评审、HITL、记忆、Skills、沙箱、SSE |
-| 前端测试 | SSE 解析、状态归约、表单、图表、产物的纯函数用例 |
+| 后端测试 | 6 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、业务评测 |
+| 前端测试 | SSE 解析、回合归约 |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
 ## 关键设计决策
@@ -137,8 +137,9 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
    宁可漏审一次，也不让评审器把用户卡在一个永远等不到的回答上。
 6. **阶段是结构化状态，不是模型自述**：前端进度条和评审触发都读图状态里的 `phase`，
    中间件维护它；模型说什么都不影响进度条。
-7. **契约测试覆盖前后端**：`tests/contract/` 断言 23 个工具的信封结构、错误分类、
-   以及「自称写操作的工具必须在审批白名单里」——后者上线后当场抓到一个漏描述的工具。
+7. **契约测试只问「所有工具是不是长得一样」**：`tests/contract/test_tool_contract.py` 钉住
+   工具清单与数量、每个工具的非空描述、schema 一律 `additionalProperties: false`、
+   信封只有八个键、坏参数返回 `ok=false + hint` 而不是抛协议异常。
 8. **降级分场景**：提示词缺失/LLM 密钥缺失 → 启动即失败（Agent 根本干不了活）；
    MCP 连不上 → 降级无工具模式继续跑（ERP 挂了不该让整个服务起不来），
    此时不注册委派工具（没有数据源的分析子 Agent 只会编数字）。
@@ -157,7 +158,7 @@ backend/
 ├── harness.yaml          声明式流程配置（阶段标签、评审策略、任务类型关键词、Rubric）
 ├── prompts/main.md       系统提示词
 ├── skills/*.md           操作手册（SOP）
-├── tests/                unit / contract / integration / e2e
+├── tests/                contract / integration / unit（精选用例，不是全量）
 └── tasks.py              唯一任务入口（lint / type / test / check）
 frontend/
 └── src/

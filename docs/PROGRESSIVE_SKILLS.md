@@ -150,7 +150,6 @@ uv run python -m evals.skills.lint                      # 体检（退出码 1 =
 uv run python -m evals.skills.lint --json               # 机器可读
 uv run python -m evals.skills.run --budget-only         # 只算 prompt 预算，不花钱
 uv run python -m evals.skills.run --limit 5             # 两臂对照（需 DEEPSEEK_API_KEY）
-uv run pytest tests/unit/agent/test_skills.py -q        # 单测
 ```
 
 **体检**（`evals/skills/lint.py`）逐份报 `OK/FAIL` + `runtime/prose` 标签，查五件事：
