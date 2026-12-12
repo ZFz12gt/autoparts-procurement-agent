@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 from langchain.agents.middleware import AgentMiddleware
@@ -22,6 +23,7 @@ from autoparts.agent.memory import (
     MemoryUpdateMiddleware,
     MongoBackend,
     bigrams,
+    episodic_ns,
     memory_tools,
     migrate_legacy_memories,
     preferences_ns,
@@ -187,6 +189,64 @@ def test_old_episodes_are_trimmed() -> None:
         store.add_episode(f"t{index}", goal=f"目标{index}", summary=f"结论{index}")
 
     assert len(store.all_episodes()) == 2
+
+
+def seed_episode(
+    store: MemoryKeeper,
+    backend: InMemoryBackend,
+    thread_id: str,
+    *,
+    opened: float,
+    touched: float,
+) -> None:
+    """直接写一条情节，只为了把 created_at / updated_at 摆到指定天数之前。"""
+    moment = datetime.now()
+    backend.put(
+        episodic_ns(store.user_id),
+        f"ep_{thread_id}",
+        {
+            "thread_id": thread_id,
+            "summary": thread_id,
+            "created_at": (moment - timedelta(days=opened)).isoformat(timespec="microseconds"),
+            "updated_at": (moment - timedelta(days=touched)).isoformat(timespec="microseconds"),
+        },
+    )
+
+
+def test_a_long_running_thread_stays_in_the_brief() -> None:
+    """四个月前开的会话，今天还在动：warm brief 必须看得到它。
+
+    同一 thread 是幂等覆盖的，``created_at`` 会一直停在开会话那天。用它算新鲜度，
+    一个天天在用的任务就永远进不了注入窗口——模型的表现是「接不上你正在做的事」。
+    """
+    backend = InMemoryBackend()
+    store = keeper(backend)
+    seed_episode(store, backend, "old-but-live", opened=120, touched=0)
+    seed_episode(store, backend, "done-long-ago", opened=40, touched=40)
+
+    brief = store.build_warm_brief()
+
+    assert "old-but-live" in brief
+    assert "done-long-ago" not in brief
+
+
+def test_trimming_evicts_the_stalest_thread_not_the_oldest() -> None:
+    """淘汰看的是「多久没动」，不是「什么时候开的」。
+
+    否则天天在用的会话第一个被删，留下来的全是早就干完的。
+    """
+    backend = InMemoryBackend()
+    store = keeper(backend, max_episodes=3, warm_episode_days=3650)
+    seed_episode(store, backend, "live", opened=120, touched=0)
+    for index in range(3):
+        seed_episode(store, backend, f"cold{index}", opened=60, touched=60)
+
+    store.add_episode("new", goal="新任务", summary="新任务")
+
+    alive = {doc["thread_id"] for doc in store.all_episodes()}
+    assert "live" in alive
+    assert "new" in alive
+    assert len(alive) == 3
 
 
 # ---------------------------------------------------------------- 注入

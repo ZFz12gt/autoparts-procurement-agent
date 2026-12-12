@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from evals.memory.dataset import CASES, MEMORIES
+from evals.memory.freshness import recall, run_case
 from evals.memory.run import build_keeper, evaluate
 from evals.skills.lint import KNOWN_TOOLS, lint_skill, report
 
@@ -55,6 +56,29 @@ def test_repository_dataset_scores_are_in_a_plausible_range() -> None:
 
     assert 0.5 <= metrics["recall@5"] <= 1.0
     assert metrics["empty_rate"] <= 0.3
+
+
+# ---------------------------------------------------------------- 记忆新鲜度
+
+
+def test_live_threads_reach_the_brief_and_survive_eviction() -> None:
+    """实验的两个硬指标（见 ``evals/memory/freshness.py``）。
+
+    正在办的会话必须能进系统提示，并且不能在淘汰时先被删掉。这两件事以前都是反的：
+    0% 命中 / 100% 误杀，而且**不报错**，只是模型接不上话、记录悄悄没了。
+    """
+    for size in (50, 200):
+        case = run_case(size)
+
+        assert case["live_in_brief"] == 1.0, f"{size} 条时正在办的会话进不了提示"
+        assert case["live_evicted"] == 0.0, f"{size} 条时淘汰误杀了正在办的会话"
+
+
+def test_freshness_fix_does_not_cost_recall() -> None:
+    """修新鲜度不能是拿检索换来的：情节堆到 200 条后召回不能下降。"""
+    baseline = evaluate(build_keeper())["recall@5"]
+
+    assert recall(200) >= baseline
 
 
 # ---------------------------------------------------------------- 技能体检

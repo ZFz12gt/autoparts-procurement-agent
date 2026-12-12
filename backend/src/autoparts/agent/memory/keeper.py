@@ -77,6 +77,19 @@ def _value(entry: MemoryEntry | None) -> Any:
     return entry.value if entry is not None else None
 
 
+def _stamp(doc: Any) -> str:
+    """这条记忆**最后一次被写**的时间。
+
+    ``created_at`` 是「这场会话什么时候开的」，同一 thread 幂等更新时刻意保留不动，
+    所以它**不代表新鲜度**。拿它判断「最近做过什么」会把一个持续用了四个月的会话
+    当成四个月前的旧事：既进不了注入窗口（age > warm_episode_days 被过滤），
+    也是淘汰时第一个被删的。真值在 ``updated_at``。
+    """
+    if not isinstance(doc, dict):
+        return ""
+    return str(doc.get("updated_at") or doc.get("created_at") or "")
+
+
 class MemoryKeeper:
     """一位用户的记忆管家。中间件、工具都只通过它读写记忆。"""
 
@@ -245,11 +258,11 @@ class MemoryKeeper:
             doc = entry.value
             if not isinstance(doc, dict) or not doc.get("summary"):
                 continue
-            age = _age_days(doc.get("created_at"), now_dt)
+            age = _age_days(_stamp(doc), now_dt)
             if limit_days is not None and age is not None and age > limit_days:
                 continue
             episodes.append(doc)
-        episodes.sort(key=lambda doc: str(doc.get("created_at") or ""), reverse=True)
+        episodes.sort(key=_stamp, reverse=True)
         return episodes
 
     def _episodic_entries(self) -> list[MemoryEntry]:
@@ -265,7 +278,7 @@ class MemoryKeeper:
         entries = self._episodic_entries()
         if len(entries) <= self.config.max_episodes:
             return
-        dated = [(str((entry.value or {}).get("created_at") or ""), entry) for entry in entries]
+        dated = [(_stamp(entry.value), entry) for entry in entries]
         dated.sort(key=lambda pair: pair[0], reverse=True)
         for _, entry in dated[self.config.max_episodes :]:
             with suppress(Exception):  # 删不掉只是多留一条，下次还会再试
