@@ -19,6 +19,7 @@ export type ToolStatus = "running" | "ok" | "failed";
 export type TurnItem =
   | { kind: "user"; id: string; text: string }
   | { kind: "assistant"; id: string; text: string; streaming: boolean }
+  | { kind: "subagent"; id: string; source: string; text: string }
   | { kind: "tool"; id: string; name: string; status: ToolStatus; preview: string }
   | { kind: "note"; id: string; text: string }
   | { kind: "error"; id: string; message: string; hint?: string };
@@ -159,6 +160,18 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
 
     case "token": {
       if (!event.text) return state;
+      const source = event.source ?? "main";
+      if (source !== "main") {
+        // 子 Agent 的输出单独一块：拼进主回答，用户看到的就是一段答非所问
+        const items = [...state.items];
+        const last = items[items.length - 1];
+        if (last?.kind === "subagent" && last.source === source) {
+          items[items.length - 1] = { ...last, text: last.text + event.text };
+        } else {
+          items.push({ kind: "subagent", id: nextId("subagent"), source, text: event.text });
+        }
+        return { ...state, items };
+      }
       const items = [...state.items];
       const index = lastItem(items);
       const last = index >= 0 ? items[index] : undefined;

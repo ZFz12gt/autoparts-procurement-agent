@@ -177,6 +177,17 @@ function Item({ item }: { item: TurnItem }) {
           {item.streaming ? <span className="caret" aria-hidden /> : null}
         </div>
       );
+    case "subagent":
+      // 子 Agent 的流式文本单独一块，默认收起：用户关心的是主 Agent 的结论
+      return (
+        <details className="tool subagent">
+          <summary>
+            <span className="tool-name">委派中…</span>
+            <span className="tool-status">{item.source}</span>
+          </summary>
+          <Markdown text={item.text} />
+        </details>
+      );
     case "tool":
       return <ToolCard item={item} />;
     case "note":

@@ -395,3 +395,27 @@ describe("todo_update", () => {
     expect(state.todos).toEqual([]);
   });
 });
+
+describe("子 Agent 的 token", () => {
+  it("不拼进主回答气泡", () => {
+    const state = run([
+      { type: "token", text: "主答案第一段" },
+      { type: "token", text: "子分析", source: "subagent" },
+      { type: "token", text: "主答案第二段" },
+    ]);
+
+    const kinds = state.items.map((item) => item.kind);
+    expect(kinds).toEqual(["assistant", "subagent", "assistant"]);
+    expect(texts(state.items)).toEqual(["主答案第一段", "子分析", "主答案第二段"]);
+  });
+
+  it("连续的子 Agent token 合成一块", () => {
+    const state = run([
+      { type: "token", text: "先", source: "subagent" },
+      { type: "token", text: "后", source: "subagent" },
+    ]);
+
+    expect(state.items).toHaveLength(1);
+    expect(texts(state.items)).toEqual(["先后"]);
+  });
+});

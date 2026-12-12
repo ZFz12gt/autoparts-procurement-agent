@@ -25,7 +25,7 @@ export interface ReviewCriterion {
 
 export type ChatEvent =
   | { type: "start"; sessionId: string }
-  | { type: "token"; text: string }
+  | { type: "token"; text: string; source?: string }
   | { type: "tool_start"; name: string; args: unknown }
   | { type: "tool_end"; name: string; ok: boolean; preview: string }
   | { type: "phase"; phase: Phase; label: string }
@@ -92,7 +92,8 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
     case "start":
       return { type: "start", sessionId: str(data.sessionId) };
     case "token":
-      return { type: "token", text: str(data.text) };
+      // ``source`` 区分主 Agent 与子 Agent：混在一起会拼出前后不接的段落
+      return { type: "token", text: str(data.text), source: str(data.source, "main") };
     case "tool_start":
       return { type: "tool_start", name: str(data.name), args: data.arguments };
     case "tool_end":
