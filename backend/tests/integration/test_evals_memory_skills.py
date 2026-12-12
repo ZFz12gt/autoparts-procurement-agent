@@ -10,7 +10,7 @@ from pathlib import Path
 
 from evals.memory.dataset import CASES, MEMORIES
 from evals.memory.run import build_keeper, evaluate
-from evals.skills.lint import KNOWN_TOOLS, lint
+from evals.skills.lint import KNOWN_TOOLS, lint_skill, report
 
 from autoparts.agent.memory import MemoryKeeper
 
@@ -60,60 +60,138 @@ def test_repository_dataset_scores_are_in_a_plausible_range() -> None:
 # ---------------------------------------------------------------- 技能体检
 
 
+def skill(home: Path, text: str, name: str = "SKILL.md") -> Path:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / name).write_text(text, encoding="utf-8")
+    return home / name
+
+
 def test_repository_skills_pass_the_lint() -> None:
-    assert lint(SKILLS) == []
+    data = report(SKILLS)
+
+    assert data["failed"] == {}
+    assert data["total"] >= 10
+    assert data["runnable"] == 2  # web-scraper / web-content-fetcher
 
 
 def test_lint_reports_a_missing_runtime_entry(tmp_path: Path) -> None:
-    home = tmp_path / "broken"
-    home.mkdir()
-    (home / "SKILL.md").write_text(
+    doc = skill(
+        tmp_path / "broken",
         "---\nname: broken\ndescription: 坏技能\n"
         "runtime:\n  entry: nope.py\n---\n\n正文。\n",
-        encoding="utf-8",
     )
 
-    problems = lint(tmp_path)
+    assert any("runtime.entry" in item for item in lint_skill(tmp_path, doc))
 
-    assert any("runtime.entry" in problem.detail for problem in problems)
+
+def test_lint_reports_an_illegal_runtime(tmp_path: Path) -> None:
+    """声明写坏了要报出来：运行时只是「不可执行」，人得知道为什么。"""
+    doc = skill(
+        tmp_path / "slow",
+        "---\nname: slow\ndescription: 超时越界\n"
+        "runtime:\n  entry: run.py\n  timeout: 9999\n---\n\n正文。\n",
+    )
+    (tmp_path / "slow" / "run.py").write_text("print(1)\n", encoding="utf-8")
+
+    assert any("runtime 声明非法" in item for item in lint_skill(tmp_path, doc))
 
 
 def test_lint_reports_a_missing_file_reference(tmp_path: Path) -> None:
-    home = tmp_path / "refs"
-    home.mkdir()
-    (home / "SKILL.md").write_text(
+    doc = skill(
+        tmp_path / "refs",
         "---\nname: refs\ndescription: 引用\n---\n\n按 `template.csv` 来。\n",
-        encoding="utf-8",
     )
 
-    problems = lint(tmp_path)
+    assert any("template.csv" in item for item in lint_skill(tmp_path, doc))
 
-    assert any("template.csv" in problem.detail for problem in problems)
+
+def test_lint_ignores_prose_that_merely_looks_like_a_file(tmp_path: Path) -> None:
+    """只看代码片段：正文里写 robots.txt 不是引用本地文件，报它就是纯噪声。"""
+    doc = skill(
+        tmp_path / "prose",
+        "---\nname: prose\ndescription: 叙述\n---\n\n先看 robots.txt，再 `urllib` 一下。\n",
+    )
+
+    assert lint_skill(tmp_path, doc) == []
+
+
+def test_lint_reports_a_param_the_script_does_not_implement(tmp_path: Path) -> None:
+    """只声明不实现 = 模型传了也不生效，这类静默失效只能靠体检抓。"""
+    doc = skill(
+        tmp_path / "params",
+        "---\nname: params\ndescription: 参数\n"
+        "runtime:\n  entry: run.py\n  params:\n    url: {required: true}\n"
+        "    limit: {type: integer}\n---\n\n正文。\n",
+    )
+    (tmp_path / "params" / "run.py").write_text(
+        'args = {}\nurl = args.get("url")\n', encoding="utf-8"
+    )
+
+    problems = lint_skill(tmp_path, doc)
+
+    assert any("limit" in item and "--limit" in item for item in problems)
+    assert not any("url" in item for item in problems)  # 这个脚本是认的
+
+
+def test_lint_reports_a_broken_absolute_skill_path(tmp_path: Path) -> None:
+    """``/skill/x.csv`` 这种引用在目录改名后会静默失效。"""
+    doc = skill(
+        tmp_path / "paths",
+        "---\nname: paths\ndescription: 路径\n---\n\n读 `/skill/gone.csv` 拿样例。\n",
+    )
+
+    assert any("/skill/gone.csv" in item for item in lint_skill(tmp_path, doc))
+
+
+def test_lint_reports_a_missing_description(tmp_path: Path) -> None:
+    """没有描述的技能进不了索引的「什么时候用」，等于对模型不可见。"""
+    skill(tmp_path / "bare", "---\nname: bare\n---\n\n正文。\n")
+
+    data = report(tmp_path)
+
+    problems = [item for entry in data["failed"].values() for item in entry["problems"]]
+    assert any("description" in item for item in problems)
+
+
+def test_lint_reports_duplicate_names(tmp_path: Path) -> None:
+    """运行时按名字取技能：重名等于后一份永远读不到。"""
+    skill(tmp_path / "a", "---\nname: same\ndescription: 一\n---\n\n正文。\n")
+    skill(tmp_path / "b", "---\nname: same\ndescription: 二\n---\n\n正文。\n")
+
+    data = report(tmp_path)
+
+    assert len(data["failed"]) == 2
+    assert all("name 重复" in entry["problems"][0] for entry in data["failed"].values())
 
 
 def test_lint_reports_an_unknown_tool(tmp_path: Path) -> None:
-    home = tmp_path / "tools"
-    home.mkdir()
-    (home / "SKILL.md").write_text(
+    doc = skill(
+        tmp_path / "tools",
         "---\nname: tools\ndescription: 工具\n---\n\n用 `order_refund` 冲账。\n",
-        encoding="utf-8",
     )
 
-    problems = lint(tmp_path)
-
-    assert any("order_refund" in problem.detail for problem in problems)
+    assert any("order_refund" in item for item in lint_skill(tmp_path, doc))
 
 
 def test_lint_does_not_mistake_field_names_for_tools(tmp_path: Path) -> None:
     """误报比漏报更致命：一有人被误报烦到，就会把体检关掉。"""
-    home = tmp_path / "fields"
-    home.mkdir()
-    (home / "SKILL.md").write_text(
+    doc = skill(
+        tmp_path / "fields",
         "---\nname: fields\ndescription: 字段\n---\n\n看 `unit_price` 与 `credit_level`。\n",
-        encoding="utf-8",
     )
 
-    assert lint(tmp_path) == []
+    assert lint_skill(tmp_path, doc) == []
+
+
+def test_lint_cli_exit_code_and_json(tmp_path: Path, capsys) -> None:
+    from evals.skills.lint import main
+
+    skill(tmp_path / "ok", "---\nname: ok\ndescription: 好的\n---\n\n正文。\n")
+    assert main(["--root", str(tmp_path), "--json"]) == 0
+
+    skill(tmp_path / "bad", "---\nname: bad\n---\n\n正文。\n")
+    assert main(["--root", str(tmp_path)]) == 1
+    assert "FAIL" in capsys.readouterr().out
 
 
 def test_known_tools_cover_every_mcp_tool() -> None:
