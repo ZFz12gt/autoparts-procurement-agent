@@ -304,9 +304,7 @@ def subagent_tools(tools: Sequence[BaseTool], spec: SubAgentSpec) -> list[BaseTo
     return matched
 
 
-def _with_skill_readers(
-    granted: Sequence[BaseTool], tools: Sequence[BaseTool]
-) -> list[BaseTool]:
+def _with_skill_readers(granted: Sequence[BaseTool], tools: Sequence[BaseTool]) -> list[BaseTool]:
     """把技能读取工具补进子 Agent 的工具表。
 
     子 Agent 的 ``allow`` 是按业务职责写的（``order_``、``supplier_``），不会提到

@@ -102,9 +102,7 @@ def report(rows: Sequence[dict[str, Any]]) -> str:
     ]
     for row in rows:
         cells = " | ".join(f"{row['timings'][name]}" for name in names)
-        lines.append(
-            f"| {row['parts']} / {row['inventory']} / {row['orders']} | {cells} |"
-        )
+        lines.append(f"| {row['parts']} / {row['inventory']} / {row['orders']} | {cells} |")
     lines += [
         "",
         "## 信封体积",

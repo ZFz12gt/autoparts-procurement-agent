@@ -57,8 +57,7 @@ class Point(BaseModel):
 class ChartSpec(BaseModel):
     chart_type: ChartType = Field(
         description=(
-            "bar 柱状 / hbar 条形（横向，适合排名）/ line 折线 / "
-            "area 面积 / pie 饼 / donut 环"
+            "bar 柱状 / hbar 条形（横向，适合排名）/ line 折线 / area 面积 / pie 饼 / donut 环"
         )
     )
     title: str = Field(description="图标题，一句话说清这张图画的是什么")
@@ -131,7 +130,7 @@ def build_chart(spec: ChartSpec) -> dict[str, Any]:
 #:   换行、甚至代码片段，拼进字符串就是把注入点交给它；
 #: - 输出固定写 ``/output/chart.png``：只有这个目录被挂成可写（根文件系统只读）；
 #: - 只用 Agg 后端：容器里没有 X server，用默认后端会直接报错。
-PNG_SCRIPT = '''\
+PNG_SCRIPT = """\
 import json
 import sys
 
@@ -177,7 +176,7 @@ ax.set_title(spec["title"])
 fig.tight_layout()
 fig.savefig("/output/chart.png", bbox_inches="tight")
 print("chart.png")
-'''
+"""
 
 #: 出图执行器：(脚本, JSON 数据) → 沙箱结果。装配层给的是带 collect 的一次性容器。
 ChartRunner = Callable[[str, str], Awaitable[SandboxResult]]
@@ -233,7 +232,7 @@ async def _render_png(
         raise BusinessError(
             "服务端没有开启图片出图",
             hint=(
-                "想看数据用 format=\"json\"（前端会画）；"
+                '想看数据用 format="json"（前端会画）；'
                 "要图片文件需要运维开启沙箱并指向带 matplotlib 的镜像"
             ),
         )
@@ -244,9 +243,7 @@ async def _render_png(
         hint = "检查沙箱镜像里有没有 matplotlib；构建方式见 config/sandbox.Dockerfile"
         raise BusinessError(f"出图失败（退出码 {result.exit_code}）：{detail}", hint=hint)
 
-    artifact = artifacts.put(
-        f"{_safe_name(spec.title)}.png", "image/png", image.content
-    )
+    artifact = artifacts.put(f"{_safe_name(spec.title)}.png", "image/png", image.content)
     return {**payload, "format": "png", "image": artifact.to_payload()}
 
 

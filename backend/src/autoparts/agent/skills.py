@@ -275,9 +275,7 @@ def _parse(path: Path) -> Skill | None:
         logger.error("技能读取失败：%s（%s）", path.name, exc)
         return None
     if size > DOCUMENT_LIMIT:
-        logger.error(
-            "技能正文超过 %s 字节，跳过：%s（%s 字节）", DOCUMENT_LIMIT, path.name, size
-        )
+        logger.error("技能正文超过 %s 字节，跳过：%s（%s 字节）", DOCUMENT_LIMIT, path.name, size)
         return None
 
     meta, body = _split_front_matter(text)
@@ -487,9 +485,7 @@ def skill_tools(
     在宿主上直接跑技能脚本等于把 shell 交给模型，宁可少一个工具。
     ``store`` 给了才收技能产物；没给时产物直接丢弃，而不是假装成功。
     """
-    provider: Callable[[], tuple[Skill, ...]] = (
-        skills if callable(skills) else _fixed(skills)
-    )
+    provider: Callable[[], tuple[Skill, ...]] = skills if callable(skills) else _fixed(skills)
 
     def catalogue() -> dict[str, Skill]:
         return {skill.name: skill for skill in provider()}

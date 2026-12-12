@@ -111,8 +111,8 @@ TASKS: tuple[tuple[str, str | tuple[str, ...] | None, str], ...] = (
 )
 
 ANSWER_PROMPT = (
-    "你是采购助手的路由器。只输出一行 JSON：{\"skill\": \"<技能名或 none>\"}。\n"
-    "可用技能名必须来自系统提示；不需要技能时输出 {\"skill\": \"none\"}。不要解释。"
+    '你是采购助手的路由器。只输出一行 JSON：{"skill": "<技能名或 none>"}。\n'
+    '可用技能名必须来自系统提示；不需要技能时输出 {"skill": "none"}。不要解释。'
 )
 
 ARM_PROMPTS = {
@@ -177,8 +177,7 @@ def budget(skills: tuple[Skill, ...]) -> dict[str, Any]:
         "runnable": sum(1 for row in rows if row["runnable"]),
         "full_chars": full,
         "index_chars": index,
-        "index_plus_one_avg": index
-        + int(sum(row["chars"] for row in rows) / max(len(rows), 1)),
+        "index_plus_one_avg": index + int(sum(row["chars"] for row in rows) / max(len(rows), 1)),
         "per_skill": sorted(rows, key=lambda row: -int(row["chars"])),
     }
 

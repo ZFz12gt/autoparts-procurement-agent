@@ -63,6 +63,7 @@ class SupplierDraft:
             raise DomainError(f"联系电话格式非法：{text!r}")
         return text
 
+
 #: SupplierDraft 的字段名（顺序固定）。Supplier 用它把归一化结果抄回来。
 _DRAFT_FIELDS: tuple[str, ...] = tuple(item.name for item in fields(SupplierDraft))
 

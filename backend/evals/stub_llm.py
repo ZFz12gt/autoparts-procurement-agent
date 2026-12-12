@@ -115,17 +115,11 @@ def _decide_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
         (index for index, item in enumerate(messages) if item.get("role") == "user"),
         default=-1,
     )
-    after_tool = any(
-        item.get("role") == "tool" for item in messages[last_user + 1 :]
-    )
+    after_tool = any(item.get("role") == "tool" for item in messages[last_user + 1 :])
     # 只看最后一条用户消息：把整段历史拼起来的话，上一轮的「记下来」会一直压着
     # 这一轮的「跑一下」——真机第二轮就撞上了。
     text = next(
-        (
-            _text_of(item)
-            for item in reversed(messages)
-            if item.get("role") == "user"
-        ),
+        (_text_of(item) for item in reversed(messages) if item.get("role") == "user"),
         "",
     )
     return decide(text, has_tools=bool(payload.get("tools")), after_tool=after_tool)

@@ -176,9 +176,7 @@ def _check_owner(owner: str, caller: str) -> None:
 
 
 @router.get("/chat/{session_id}/state")
-async def turn_state(
-    session_id: str, context: AppContextDep, user_id: str = ""
-) -> dict[str, Any]:
+async def turn_state(session_id: str, context: AppContextDep, user_id: str = "") -> dict[str, Any]:
     """这一轮是不是停在等审批。
 
     前端刷新页面后要能恢复「有一张审批卡在等我」的状态：只靠内存里的 SSE 流做不到，
@@ -186,9 +184,7 @@ async def turn_state(
     """
     session = await context.store.aget(session_id)
     if session is None:
-        raise BusinessError(
-            f"会话 {session_id} 不存在", hint="会话可能已过期；从历史列表重新打开"
-        )
+        raise BusinessError(f"会话 {session_id} 不存在", hint="会话可能已过期；从历史列表重新打开")
     _check_owner(session.user_id, user_id)
     pending = await _pending_of(context, session_id)
     return {
@@ -409,9 +405,7 @@ async def _turn_locked(
                     "attempt": attempt - 1,
                     "criteria": [],
                 }
-                yield review_event(
-                    Verdict.MAX_ITERATIONS_REACHED.value, reason, attempt - 1, []
-                )
+                yield review_event(Verdict.MAX_ITERATIONS_REACHED.value, reason, attempt - 1, [])
                 break
             if not decision.should_review and not escalation.needed and standard is None:
                 break
@@ -521,9 +515,7 @@ async def _resume_locked(
         {"decision": "edit", "arguments": arguments or {}} if decision == "edit" else decision
     )
     try:
-        async for frame in _stream(
-            context, session_id, Command(resume=resume), turn, trace
-        ):
+        async for frame in _stream(context, session_id, Command(resume=resume), turn, trace):
             yield frame
         if turn.pending is not None:  # 一回合里有第二个写工具
             await _save_trace(context, trace, status="approval")
@@ -583,9 +575,7 @@ async def _resume_data_locked(
     trace = TraceRecorder(session_id=session_id, question="[补充信息]")
     trace.routed(source="explicit", task_type="interrupt", review=False)
     try:
-        async for frame in _stream(
-            context, session_id, Command(resume=data), turn, trace
-        ):
+        async for frame in _stream(context, session_id, Command(resume=data), turn, trace):
             yield frame
         if turn.pending is not None:  # 补完一轮还缺：继续停在中断上
             await _save_trace(context, trace, status="approval")
@@ -896,9 +886,7 @@ def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
     elif kind == "on_tool_end":
         output = event["data"].get("output")
         ok, error_type = _read_status(_text_of(output))
-        trace.tool_finished(
-            run_id, str(event.get("name", "")), ok=ok, error_type=error_type
-        )
+        trace.tool_finished(run_id, str(event.get("name", "")), ok=ok, error_type=error_type)
 
 
 async def _persist(coro: Awaitable[Any], what: str) -> None:

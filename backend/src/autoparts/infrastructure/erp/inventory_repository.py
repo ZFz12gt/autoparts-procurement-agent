@@ -24,9 +24,7 @@ class ErpInventoryRepository:
         return to_inventory(data) if data else None
 
     async def page(self, query: PageQuery) -> Page[Inventory]:
-        body = await self._client.get(
-            "/api/inventory/page", params=query.params()
-        )
+        body = await self._client.get("/api/inventory/page", params=query.params())
         return to_page(unwrap(body), to_inventory, query)
 
     async def list_all(self) -> tuple[Inventory, ...]:

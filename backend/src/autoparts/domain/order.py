@@ -131,6 +131,7 @@ class OrderDraft:
             raise DomainError(f"预计到货日 {value} 早于下单日期 {create_time.date()}")
         return value
 
+
 #: OrderDraft 的字段名（顺序固定）。PurchaseOrder 用它把归一化结果抄回来。
 _DRAFT_FIELDS: tuple[str, ...] = tuple(item.name for item in fields(OrderDraft))
 
@@ -201,7 +202,6 @@ class PurchaseOrder:
         """
         if self.status is not OrderStatus.PENDING:
             raise DomainError(
-                f"订单 {self.order_number} 当前为 {self.status.label}，"
-                f"只有待审核状态可以修改明细"
+                f"订单 {self.order_number} 当前为 {self.status.label}，只有待审核状态可以修改明细"
             )
         return replace(self, details=details)

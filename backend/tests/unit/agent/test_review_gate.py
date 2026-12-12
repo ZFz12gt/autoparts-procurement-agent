@@ -67,9 +67,7 @@ GOOD_ANSWER = "当前有 3 条低于安全库存，合计缺口 12 件。"
         ("统计这个月的采购金额", "本月采购额整体表现正常，没有异常波动", "没有任何数据"),
     ],
 )
-async def test_rules_catch_obvious_problems(
-    question: str, answer: str, expected: str
-) -> None:
+async def test_rules_catch_obvious_problems(question: str, answer: str, expected: str) -> None:
     gate = ReviewGate(config_with(strategy="rules"))
 
     outcome = await gate.evaluate(question=question, answer=answer)

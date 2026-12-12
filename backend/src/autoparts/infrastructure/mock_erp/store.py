@@ -231,9 +231,7 @@ class MockErpStore:
             rows = [row for row in rows if part_name in str(row.get("partName", ""))]
         if warehouse_location:
             rows = [
-                row
-                for row in rows
-                if warehouse_location in str(row.get("warehouseLocation", ""))
+                row for row in rows if warehouse_location in str(row.get("warehouseLocation", ""))
             ]
         return _page(rows, current, size)
 

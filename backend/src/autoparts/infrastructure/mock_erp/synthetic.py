@@ -149,9 +149,10 @@ def gen_inventory(parts: list[dict[str, Any]], *, start_id: int = 21) -> list[di
                 "warehouseLocation": (
                     f"{rng.choice(_WAREHOUSES)}-{rng.randint(1, 20):02d}-{rng.randint(1, 8):02d}"
                 ),
-                "batchNo": (
-                    datetime(2026, 1, 1) + timedelta(days=rng.randint(0, 180))
-                ).strftime("B%Y%m%d-") + f"{rng.randint(1, 99):02d}",
+                "batchNo": (datetime(2026, 1, 1) + timedelta(days=rng.randint(0, 180))).strftime(
+                    "B%Y%m%d-"
+                )
+                + f"{rng.randint(1, 99):02d}",
             }
         )
     return rows

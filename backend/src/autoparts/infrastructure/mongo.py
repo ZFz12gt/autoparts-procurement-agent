@@ -277,9 +277,7 @@ def open_mongo(uri: str, db_name: str, *, timeout_ms: int = 3000) -> MongoStores
     连不上——那时错误会出现在流里，排查成本高得多。
     """
     try:
-        client: MongoClient[dict[str, Any]] = MongoClient(
-            uri, serverSelectionTimeoutMS=timeout_ms
-        )
+        client: MongoClient[dict[str, Any]] = MongoClient(uri, serverSelectionTimeoutMS=timeout_ms)
         client.admin.command("ping")
     except PyMongoError as exc:
         raise InfrastructureError(

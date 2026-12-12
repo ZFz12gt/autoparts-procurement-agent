@@ -133,9 +133,7 @@ class FieldInput(BaseModel):
 
     name: str = Field(description="字段名，snake_case，如 quantity")
     label: str = Field(description="给用户看的标题，如「数量」")
-    kind: Literal["text", "number", "date", "enum"] = Field(
-        default="text", description="控件类型"
-    )
+    kind: Literal["text", "number", "date", "enum"] = Field(default="text", description="控件类型")
     required: bool = Field(default=True, description="是否必填")
     options: list[str] = Field(default_factory=list, description="kind=enum 时的可选项")
     example: str | None = Field(default=None, description="示例值")

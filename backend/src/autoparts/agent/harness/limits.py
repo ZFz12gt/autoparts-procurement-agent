@@ -118,9 +118,7 @@ class CallLimitMiddleware(AgentMiddleware):
         used = _tool_calls_so_far(request.state)
         if used >= limit:
             logger.warning("工具调用次数超限（%s），本轮回停", used)
-            return _limit_message(
-                request.tool_call, f"工具调用次数超过上限（{limit} 次）"
-            )
+            return _limit_message(request.tool_call, f"工具调用次数超过上限（{limit} 次）")
         return await handler(request)
 
     def wrap_tool_call(
@@ -128,9 +126,7 @@ class CallLimitMiddleware(AgentMiddleware):
     ) -> Any:
         limit = self._limits.tool_calls
         if _tool_calls_so_far(request.state) >= limit:
-            return _limit_message(
-                request.tool_call, f"工具调用次数超过上限（{limit} 次）"
-            )
+            return _limit_message(request.tool_call, f"工具调用次数超过上限（{limit} 次）")
         return handler(request)
 
 

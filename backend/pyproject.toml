@@ -29,7 +29,9 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=5.0",
-    "ruff>=0.6",
+    # ruff 钉死版本：format 的输出随版本变，浮动版本会让「本地绿、CI 红」反复出现。
+    # 改版本时同时改 .pre-commit-config.yaml 的 rev，两处必须一致。
+    "ruff==0.17.6",
     "mypy>=1.11",
     "import-linter>=2.0",
     "respx>=0.21",

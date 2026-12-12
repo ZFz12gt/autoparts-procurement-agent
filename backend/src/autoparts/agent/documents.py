@@ -115,7 +115,7 @@ def _render(fmt: str, title: str, content: str) -> str:
         return f"# {title}\n\n{content}\n"
     if fmt == "html":
         return (
-            "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n"
+            '<!doctype html>\n<html lang="zh-CN">\n<head>\n'
             '<meta charset="utf-8">\n'
             f"<title>{_escape(title)}</title>\n"
             "<style>body{font-family:system-ui,sans-serif;max-width:820px;margin:40px auto;"
@@ -233,9 +233,7 @@ def build_table(spec: TableSpec) -> tuple[str, str, bytes]:
         body = "\n".join(lines) + "\n"
     elif spec.format == "markdown":
         extension, media_type = FORMATS["markdown"]
-        rows = "\n".join(
-            "| " + " | ".join(_cell(cell) for cell in row) + " |" for row in spec.rows
-        )
+        rows = "\n".join("| " + " | ".join(_cell(cell) for cell in row) + " |" for row in spec.rows)
         body = (
             f"# {title}\n\n"
             "| " + " | ".join(columns) + " |\n"

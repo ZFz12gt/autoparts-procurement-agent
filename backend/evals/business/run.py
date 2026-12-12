@@ -69,9 +69,7 @@ async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
                 )
                 started = time.perf_counter()
                 try:
-                    state = await runtime.graph.ainvoke(
-                        {"messages": [HumanMessage(case.question)]}
-                    )
+                    state = await runtime.graph.ainvoke({"messages": [HumanMessage(case.question)]})
                     answer = _final_text(state["messages"])
                     error = None
                     interrupted = bool(state.get("__interrupt__"))
@@ -248,9 +246,7 @@ def save(
 
 
 def _write_json(path: Path, payload: object) -> None:
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -261,9 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="跑业务评测集")
     parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
     parser.add_argument("--save", action="store_true", help="把结果写到 results/")
-    parser.add_argument(
-        "--extended", action="store_true", help="连边界分支一起跑（36 条，慢）"
-    )
+    parser.add_argument("--extended", action="store_true", help="连边界分支一起跑（36 条，慢）")
     args = parser.parse_args(argv)
 
     usage: dict[str, int] | None = None
@@ -273,9 +267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         results = asyncio.run(run(cases_for(args.extended)))
     print(render(results, mode=args.mode))
     if args.save:
-        target = save(
-            results, mode=args.mode, cases=cases_for(args.extended), usage=usage
-        )
+        target = save(results, mode=args.mode, cases=cases_for(args.extended), usage=usage)
         print(f"\n结果已写入 {target}")
     return 0 if all(item.passed for item in results) else 1
 

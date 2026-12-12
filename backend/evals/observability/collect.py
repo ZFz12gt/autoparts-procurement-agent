@@ -40,9 +40,7 @@ def summarize(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
     failures: Counter[str] = Counter()
     routes: Counter[str] = Counter()
     durations = [
-        int(record.get("durationMs", 0))
-        for record in records
-        if record.get("status") == _DONE
+        int(record.get("durationMs", 0)) for record in records if record.get("status") == _DONE
     ]
 
     for record in records:

@@ -99,9 +99,7 @@ def _to_datetime(value: Any, label: str) -> datetime:
                 f"{label} 不是合法时间：{value!r}",
                 hint="期望 ISO 格式，如 2026-01-01 09:00:00",
             ) from exc
-    raise InfrastructureError(
-        f"{label} 类型非法：{type(value).__name__}，期望字符串时间"
-    )
+    raise InfrastructureError(f"{label} 类型非法：{type(value).__name__}，期望字符串时间")
 
 
 def _to_date(value: Any, label: str) -> date | None:

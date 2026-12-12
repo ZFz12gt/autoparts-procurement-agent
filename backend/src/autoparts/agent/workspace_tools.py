@@ -42,9 +42,7 @@ WRITE_TOOL = "write_workspace_file"
 MAX_READ = 4000
 
 
-def workspace_tools(
-    workspace: Workspace, *, run: WorkspaceRunner | None = None
-) -> list[BaseTool]:
+def workspace_tools(workspace: Workspace, *, run: WorkspaceRunner | None = None) -> list[BaseTool]:
     """造工具。按当前请求的用户取目录（和沙箱容器同一个粒度）。
 
     ``run`` 给了才有 ``run_workspace_file``：那个工具要真的进沙箱跑，没沙箱就不该出现。
@@ -121,5 +119,3 @@ def workspace_tools(
 def workspace_dir_for(workspace: Workspace) -> Path:
     """给 ``run_python`` 用的挂载源目录。读一次 ContextVar，避免工具层各写一遍。"""
     return workspace.of(current_user())
-
-

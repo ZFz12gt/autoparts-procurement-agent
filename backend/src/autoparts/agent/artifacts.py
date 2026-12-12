@@ -197,9 +197,9 @@ class MongoArtifactStore:
         return _from_doc(doc)
 
     def list(self) -> list[Artifact]:
-        cursor = self._col.find(
-            {"owner": current_user()}, {"content": 0}
-        ).sort([("created_at", ASCENDING), ("_id", ASCENDING)])
+        cursor = self._col.find({"owner": current_user()}, {"content": 0}).sort(
+            [("created_at", ASCENDING), ("_id", ASCENDING)]
+        )
         return [_from_doc(doc) for doc in cursor]
 
     def _trim(self, owner: str) -> None:

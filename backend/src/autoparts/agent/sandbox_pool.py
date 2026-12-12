@@ -254,9 +254,7 @@ class SandboxPool:
 
     async def _start(self, user: str, *, claim: bool) -> PooledContainer:
         if self._closed:
-            raise InfrastructureError(
-                "沙箱池已关闭", hint="这是服务停止中的状态；重启服务后再试"
-            )
+            raise InfrastructureError("沙箱池已关闭", hint="这是服务停止中的状态；重启服务后再试")
         self._counter += 1
         suffix = f"-u{abs(hash(user)) % 1000}" if user else ""
         # 名字带 pid：上一轮进程留下的同名容器会让 docker run 直接报冲突，
@@ -265,8 +263,16 @@ class SandboxPool:
         # 先登记再启动：启动失败时它还在桶里，能被 _reap 清掉，不会漏一个容器
         self._bucket(user).append(container)
         argv = [
-            "docker", "run", "--detach", "--rm", "--name", container.name,
-            *lockdown_args(seccomp=self._seccomp), self._image, "sleep", str(IDLE_SECONDS),
+            "docker",
+            "run",
+            "--detach",
+            "--rm",
+            "--name",
+            container.name,
+            *lockdown_args(seccomp=self._seccomp),
+            self._image,
+            "sleep",
+            str(IDLE_SECONDS),
         ]
         try:
             code_, out, err = await self._runner(argv, "", self._timeout * 2)

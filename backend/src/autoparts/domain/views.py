@@ -49,9 +49,7 @@ class OrderLineView:
         object.__setattr__(self, "unit_price", price)
         object.__setattr__(self, "status", OrderStatus.from_erp(self.status))
         if not isinstance(self.create_time, datetime):
-            raise DomainError(
-                f"下单时间必须是 datetime，收到 {type(self.create_time).__name__}"
-            )
+            raise DomainError(f"下单时间必须是 datetime，收到 {type(self.create_time).__name__}")
 
     @property
     def amount(self) -> Decimal:

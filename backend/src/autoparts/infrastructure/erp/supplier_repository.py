@@ -26,15 +26,11 @@ class ErpSupplierRepository:
         return tuple(to_supplier(row) for row in rows)
 
     async def page(self, query: PageQuery) -> Page[Supplier]:
-        body = await self._client.get(
-            "/api/suppliers/page", params=query.params()
-        )
+        body = await self._client.get("/api/suppliers/page", params=query.params())
         return to_page(unwrap(body), to_supplier, query)
 
     async def create(self, draft: SupplierDraft) -> Supplier:
-        body = await self._client.post(
-            "/api/suppliers/create", payload=supplier_to_payload(draft)
-        )
+        body = await self._client.post("/api/suppliers/create", payload=supplier_to_payload(draft))
         return to_supplier(unwrap(body))
 
     async def update_status(self, supplier_id: int, status: SupplierStatus) -> Supplier:

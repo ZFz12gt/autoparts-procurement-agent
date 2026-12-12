@@ -36,9 +36,7 @@ class ErpOrderRepository:
         return to_order(data) if data else None
 
     async def page(self, query: PageQuery) -> Page[PurchaseOrder]:
-        body = await self._client.get(
-            "/api/orders/page", params=query.params()
-        )
+        body = await self._client.get("/api/orders/page", params=query.params())
         return to_page(unwrap(body), to_order, query)
 
     async def search_lines(

@@ -97,9 +97,7 @@ async def _connect(
         except Exception as exc:
             last = exc
             if attempt + 1 < attempts:
-                logger.warning(
-                    "mcp connect failed (attempt %s/%s): %s", attempt + 1, attempts, exc
-                )
+                logger.warning("mcp connect failed (attempt %s/%s): %s", attempt + 1, attempts, exc)
                 await asyncio.sleep(backoff * 2**attempt)
     raise InfrastructureError(
         f"连接 MCP Server 失败（重试 {attempts} 次）：{last}",

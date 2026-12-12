@@ -74,9 +74,7 @@ def test_alt_tools_accept_equivalent_choices() -> None:
 
 def test_interrupted_case_only_checks_tools() -> None:
     """写操作停在中途等审批时没有回答，此时关键词检查无从谈起。"""
-    case = EvalCase(
-        id="w", question="下单", expect_tools=("order_create",), must_mention=("审核",)
-    )
+    case = EvalCase(id="w", question="下单", expect_tools=("order_create",), must_mention=("审核",))
 
     result = score(case, tools=["order_create"], answer="", duration_ms=5, interrupted=True)
 
@@ -119,7 +117,11 @@ def test_a_run_is_saved_as_a_self_contained_directory(
     target = save(results, mode="dry-run", cases=[DEFAULT])
 
     assert {item.name for item in target.iterdir()} == {
-        "dataset.json", "manifest.json", "results.jsonl", "summary.json", "report.md",
+        "dataset.json",
+        "manifest.json",
+        "results.jsonl",
+        "summary.json",
+        "report.md",
     }
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["mode"] == "dry-run"
@@ -135,9 +137,7 @@ def test_a_run_is_saved_as_a_self_contained_directory(
     assert "# 业务评测报告" in (target / "report.md").read_text(encoding="utf-8")
 
 
-def test_saving_twice_does_not_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_saving_twice_does_not_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """同一秒里跑两次不该互相覆盖：目录名撞了就换一个。"""
     monkeypatch.setattr("evals.business.run.RESULTS", tmp_path)
     results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
@@ -155,8 +155,12 @@ def test_saving_twice_does_not_overwrite(
 def test_component_metrics_split_the_failure() -> None:
     """通过率只说「有没有变差」；组件指标才说「差在哪」。"""
     results = [
-        score(CASES[0], tools=list(CASES[0].expect_tools), answer=" ".join(CASES[0].must_mention),
-              duration_ms=100),
+        score(
+            CASES[0],
+            tools=list(CASES[0].expect_tools),
+            answer=" ".join(CASES[0].must_mention),
+            duration_ms=100,
+        ),
         score(CASES[1], tools=["order_create", "part_query"], answer="无关", duration_ms=300),
     ]
 
@@ -207,9 +211,7 @@ def test_extended_set_is_well_formed() -> None:
     assert len({case.id for case in EXTENDED}) == 18
     assert not ({case.id for case in EXTENDED} & {case.id for case in CASES})
     assert [case.id for case in EXTENDED if case.id not in CANNED] == []
-    missing_args = {
-        tool for case in EXTENDED for tool in case.expect_tools if tool not in ARGS
-    }
+    missing_args = {tool for case in EXTENDED for tool in case.expect_tools if tool not in ARGS}
     assert missing_args == set()
 
 
@@ -218,8 +220,14 @@ def test_extended_set_covers_the_six_boundary_branches() -> None:
 
     ids = [case.id for case in EXTENDED]
 
-    for branch in ("stock-sufficient", "near-warning", "part-missing", "supplier-stopped",
-                   "multi-total", "create"):
+    for branch in (
+        "stock-sufficient",
+        "near-warning",
+        "part-missing",
+        "supplier-stopped",
+        "multi-total",
+        "create",
+    ):
         assert sum(1 for item in ids if item.startswith(f"x-{branch}")) == 3
 
 

@@ -89,9 +89,7 @@ class Workspace:
         for path in sorted(base.rglob("*")):
             if path.is_file() and not path.is_symlink():
                 found.append(
-                    WorkspaceFile(
-                        path=path.relative_to(base).as_posix(), size=path.stat().st_size
-                    )
+                    WorkspaceFile(path=path.relative_to(base).as_posix(), size=path.stat().st_size)
                 )
         return tuple(found)
 

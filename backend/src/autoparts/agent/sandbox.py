@@ -72,10 +72,14 @@ _ALLOWED_EXEC = re.compile(
 
 #: 静态检查。写成 (正则, 人话原因) —— 报错要能让模型知道怎么改。
 FORBIDDEN_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"\bimport\s+(os|sys|sysconfig|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
-     "不能 import 系统/网络/文件相关的模块"),
-    (r"\bfrom\s+(os|sys|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
-     "不能 import 系统/网络/文件相关的模块"),
+    (
+        r"\bimport\s+(os|sys|sysconfig|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
+        "不能 import 系统/网络/文件相关的模块",
+    ),
+    (
+        r"\bfrom\s+(os|sys|socket|subprocess|shutil|pathlib|ctypes|importlib)\b",
+        "不能 import 系统/网络/文件相关的模块",
+    ),
     (r"\b(exec|eval|compile|__import__)\s*\(", "不能动态执行代码"),
     (r"__\w+__", "不能访问双下划线属性（Python 内部机制）"),
     (r"\b(urllib|requests|httpx|http\.client)\b", "不能发网络请求"),
@@ -159,19 +163,23 @@ def check_code(code: str) -> str:
 #: 容器的安全参数。预热池与一次性容器共用同一份——两处各写一份，早晚会漂移，
 #: 而漂移的那一份就是洞。网络单独拿出来：它是唯一可能被放开的闸。
 LOCKDOWN_ARGS: tuple[str, ...] = (
-    "--memory", "256m",
-    "--pids-limit", "64",  # 防 fork 炸弹
+    "--memory",
+    "256m",
+    "--pids-limit",
+    "64",  # 防 fork 炸弹
     "--read-only",  # 根文件系统只读，写不出文件
-    "--tmpfs", "/tmp:size=16m",  # noqa: S108 - 容器内的 /tmp，且限了大小
-    "--cpus", "0.5",
-    "--cap-drop", "ALL",  # 一个 capability 都不给：算账用不到任何特权
-    "--security-opt", "no-new-privileges",  # 不给 setuid 提权的机会
+    "--tmpfs",
+    "/tmp:size=16m",  # noqa: S108 - 容器内的 /tmp，且限了大小
+    "--cpus",
+    "0.5",
+    "--cap-drop",
+    "ALL",  # 一个 capability 都不给：算账用不到任何特权
+    "--security-opt",
+    "no-new-privileges",  # 不给 setuid 提权的机会
 )
 
 
-def lockdown_args(
-    *, network: bool = False, seccomp: Path | None = SECCOMP_PROFILE
-) -> list[str]:
+def lockdown_args(*, network: bool = False, seccomp: Path | None = SECCOMP_PROFILE) -> list[str]:
     """容器的完整参数。``network`` 只给声明过要联网的技能用，模型跑代码永远是 False。
 
     ``seccomp`` 显式给路径时必须存在——配了却加载不了，docker 会直接拒绝启动容器，
@@ -212,9 +220,7 @@ class CodeRunner(Protocol):
 Runner = Callable[[Sequence[str], str, float], Awaitable[tuple[int, str, str]]]
 
 
-async def _run_process(
-    argv: Sequence[str], stdin: str, deadline: float
-) -> tuple[int, str, str]:
+async def _run_process(argv: Sequence[str], stdin: str, deadline: float) -> tuple[int, str, str]:
     """deadline 是「最多跑几秒」。这个名字提醒调用方：它是兜底杀进程的硬限，不是建议值。"""
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -322,12 +328,18 @@ class DockerSandbox:
         return [
             # 带 --name 才能超时后按名字把容器删掉：kill 掉的只是 docker 客户端,
             # 容器本身还在跑（死循环会一直跑下去）
-            "docker", "run", "--rm", "--interactive",
-            "--name", name or self._next_name(),
+            "docker",
+            "run",
+            "--rm",
+            "--interactive",
+            "--name",
+            name or self._next_name(),
             *volumes,
             *(["-w", WORKSPACE_DIR] if workdir is not None else []),
             *lockdown_args(network=self._network, seccomp=self._seccomp),
-            self._image, *_stdin_command(interpreter), *args,
+            self._image,
+            *_stdin_command(interpreter),
+            *args,
         ]
 
     async def run(
@@ -486,9 +498,7 @@ def sandbox_tool(
             checked,
             collect=wants_files,
             workdir=(
-                workspace_dir()
-                if workspace_dir is not None and sandbox.supports_workdir
-                else None
+                workspace_dir() if workspace_dir is not None and sandbox.supports_workdir else None
             ),
         )
         if not result.ok:

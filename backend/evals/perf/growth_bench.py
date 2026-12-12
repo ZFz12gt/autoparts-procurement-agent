@@ -197,9 +197,7 @@ async def run(args: argparse.Namespace) -> None:
                 input_tokens = sum(item["input_tokens"] for item in calls)
                 output_tokens = sum(item["output_tokens"] for item in calls)
                 heaviest = max(calls, key=lambda item: item["messages"], default={})
-                tool_calls = sum(
-                    len(getattr(item, "tool_calls", []) or []) for item in messages
-                )
+                tool_calls = sum(len(getattr(item, "tool_calls", []) or []) for item in messages)
                 repeats = sum(1 for item in messages if question in _text(item))
                 row = {
                     "turn": turn,
@@ -274,8 +272,7 @@ def _summary(
     print("\n== 汇总 ==")
     print(f"轮数: {len(rows)}  会话报废轮次: {dead_at or '未报废'}")
     print(
-        f"state 消息: 第1轮 {first['state_messages']} "
-        f"→ 第{tail['turn']}轮 {tail['state_messages']}"
+        f"state 消息: 第1轮 {first['state_messages']} → 第{tail['turn']}轮 {tail['state_messages']}"
     )
     print(
         f"单轮 model prompt: 第1轮 {first['prompt_messages']} 条 / {first['prompt_chars']} 字 "

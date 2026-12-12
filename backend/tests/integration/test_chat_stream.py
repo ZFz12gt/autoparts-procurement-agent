@@ -293,9 +293,7 @@ async def test_model_crash_becomes_an_error_event(mcp_server: FastMCP) -> None:
 
 
 async def test_app_error_keeps_its_type_in_the_stream(mcp_server: FastMCP) -> None:
-    async with chat_client(
-        mcp_server, AppErrorModel(responses=[AIMessage(content="x")])
-    ) as client:
+    async with chat_client(mcp_server, AppErrorModel(responses=[AIMessage(content="x")])) as client:
         async with client.stream("POST", "/api/chat", json={"message": "在吗"}) as response:
             events = await read_events(response)
 

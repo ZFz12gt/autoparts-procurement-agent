@@ -120,7 +120,10 @@ class PhaseMachine:
 
     @staticmethod
     def _names(phases: frozenset[Phase]) -> str:
-        return "、".join(
-            f"{phase.value}({PHASE_LABELS[phase]})"
-            for phase in sorted(phases, key=_SORT_ORDER.index)
-        ) or "无（无可走的下一步）"
+        return (
+            "、".join(
+                f"{phase.value}({PHASE_LABELS[phase]})"
+                for phase in sorted(phases, key=_SORT_ORDER.index)
+            )
+            or "无（无可走的下一步）"
+        )

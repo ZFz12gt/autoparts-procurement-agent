@@ -180,9 +180,7 @@ class InMemoryTraceStore:
         self, *, session_id: str | None = None, limit: int = 20
     ) -> list[dict[str, Any]]:
         items = [
-            item
-            for item in self._items
-            if session_id is None or item["sessionId"] == session_id
+            item for item in self._items if session_id is None or item["sessionId"] == session_id
         ]
         return list(reversed(items))[:limit]
 
@@ -206,10 +204,7 @@ class MongoTraceStore:
     ) -> list[dict[str, Any]]:
         def _read() -> list[dict[str, Any]]:
             query = {} if session_id is None else {"sessionId": session_id}
-            cursor = (
-                self._collection.find(query, {"_id": 0}).sort("startedAt", -1).limit(limit)
-            )
+            cursor = self._collection.find(query, {"_id": 0}).sort("startedAt", -1).limit(limit)
             return list(cursor)
 
         return await asyncio.to_thread(_read)
-

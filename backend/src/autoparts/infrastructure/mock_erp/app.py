@@ -73,9 +73,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
         supplier_id: int | None = Query(None),
     ) -> dict[str, Any]:
         return ok(
-            state.part_page(
-                current, size, name=name, category=category, supplier_id=supplier_id
-            )
+            state.part_page(current, size, name=name, category=category, supplier_id=supplier_id)
         )
 
     @app.get("/api/parts/by-supplier/{supplier_id}")

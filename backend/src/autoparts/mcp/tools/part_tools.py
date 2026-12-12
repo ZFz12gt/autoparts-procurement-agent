@@ -123,9 +123,7 @@ def register_part_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def part_create(
         part_code: Annotated[str, Field(description="内部编码，格式 AP-1001")],
-        oem_number: Annotated[
-            str, Field(description="原厂件号，大写字母数字，如 06L115562B")
-        ],
+        oem_number: Annotated[str, Field(description="原厂件号，大写字母数字，如 06L115562B")],
         name: Annotated[str, Field(description="品名")],
         brand: Annotated[str, Field(description="品牌")],
         model: Annotated[str, Field(description="型号")],

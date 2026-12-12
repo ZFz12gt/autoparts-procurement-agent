@@ -29,9 +29,7 @@ class ErpPartRepository:
         return tuple(to_part(row) for row in rows)
 
     async def page(self, query: PageQuery) -> Page[Part]:
-        body = await self._client.get(
-            "/api/parts/page", params=query.params()
-        )
+        body = await self._client.get("/api/parts/page", params=query.params())
         return to_page(unwrap(body), to_part, query)
 
     async def list_by_supplier(self, supplier_id: int) -> tuple[Part, ...]:

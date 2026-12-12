@@ -121,7 +121,10 @@ class ErpClient:
             except httpx.HTTPError as exc:
                 last_error = exc
                 logger.warning(
-                    "erp request failed", method=method, path=path, attempt=attempt + 1,
+                    "erp request failed",
+                    method=method,
+                    path=path,
+                    attempt=attempt + 1,
                     error=type(exc).__name__,
                 )
                 continue
@@ -131,8 +134,11 @@ class ErpClient:
                     f"ERP 返回 {response.status_code}", request=response.request, response=response
                 )
                 logger.warning(
-                    "erp retryable status", method=method, path=path,
-                    status=response.status_code, attempt=attempt + 1,
+                    "erp retryable status",
+                    method=method,
+                    path=path,
+                    status=response.status_code,
+                    attempt=attempt + 1,
                 )
                 continue
 
@@ -175,8 +181,12 @@ class ErpClient:
         error_class = _classify_code(response.status_code)
         retried = f"（已重试 {attempts - 1} 次）" if attempts > 1 else ""
         logger.warning(
-            "erp error response", method=method, path=path,
-            status=response.status_code, attempts=attempts, error_class=error_class.__name__,
+            "erp error response",
+            method=method,
+            path=path,
+            status=response.status_code,
+            attempts=attempts,
+            error_class=error_class.__name__,
         )
         raise error_class(
             f"ERP {response.status_code}（{method} {path}）：{message}{retried}",

@@ -138,9 +138,7 @@ def driven(
     new_session: Callable[[], str],
 ) -> list[CaseRun]:
     """按用例顺序跑一遍。``new_session`` 每条一个会话：复用会话会带上历史，量到的不再是同一件事。"""
-    return [
-        run_case(case, session_id=new_session(), post=post) for case in cases
-    ]
+    return [run_case(case, session_id=new_session(), post=post) for case in cases]
 
 
 def percentile(values: Sequence[int], fraction: float) -> int:
@@ -189,10 +187,15 @@ def reconcile(runs: Sequence[CaseRun], traces: Sequence[dict[str, Any]]) -> list
             )
             continue
         server_status = str(trace.get("status", ""))
-        if server_status and server_status != run.status and not {server_status, run.status} <= {
-            "done",
-            "approval",
-        }:
+        if (
+            server_status
+            and server_status != run.status
+            and not {server_status, run.status}
+            <= {
+                "done",
+                "approval",
+            }
+        ):
             problems.append(
                 {
                     "question": run.question,
@@ -214,9 +217,7 @@ def reconcile(runs: Sequence[CaseRun], traces: Sequence[dict[str, Any]]) -> list
 
 
 def _line(label: str, stats: dict[str, int]) -> str:
-    return (
-        f"- {label}：平均 {stats['avg']} ms / p50 {stats['p50']} ms / p95 {stats['p95']} ms"
-    )
+    return f"- {label}：平均 {stats['avg']} ms / p50 {stats['p50']} ms / p95 {stats['p95']} ms"
 
 
 def render(summary: dict[str, Any], problems: Sequence[dict[str, Any]]) -> str:
@@ -272,9 +273,7 @@ def _http_session(base: str, timeout: float) -> Callable[[], str]:
 def _fetch_traces(base: str, timeout: float) -> list[dict[str, Any]]:
     import httpx
 
-    response = httpx.get(
-        f"{base.rstrip('/')}/api/traces", params={"limit": 100}, timeout=timeout
-    )
+    response = httpx.get(f"{base.rstrip('/')}/api/traces", params={"limit": 100}, timeout=timeout)
     response.raise_for_status()
     return list(response.json().get("records", []))
 

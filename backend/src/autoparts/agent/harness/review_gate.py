@@ -151,9 +151,7 @@ class ReviewGate:
             return ReviewOutcome(Verdict.SATISFIED, "本地规则未发现问题", by="rules")
         if explicit and self._grader is None:
             # 调用方标准必须由模型判，退化成规则等于假通过，说清楚而不是悄悄放过
-            return ReviewOutcome(
-                Verdict.SATISFIED, "没有评审模型，调用方标准未执行", by="rules"
-            )
+            return ReviewOutcome(Verdict.SATISFIED, "没有评审模型，调用方标准未执行", by="rules")
 
         if explicit:
             return await self._ask_model(question, answer, str(rubric).strip(), by="explicit")
@@ -243,9 +241,7 @@ def _criteria_of(raw: object, rubric: str) -> tuple[dict[str, Any], ...]:
     if not isinstance(raw, list):
         return ()
     lines = [
-        line.strip()
-        for line in rubric.splitlines()
-        if line.strip() and line.strip()[0].isdigit()
+        line.strip() for line in rubric.splitlines() if line.strip() and line.strip()[0].isdigit()
     ]
     items: list[dict[str, Any]] = []
     for entry in raw:

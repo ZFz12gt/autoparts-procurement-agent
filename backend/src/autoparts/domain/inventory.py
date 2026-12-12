@@ -69,9 +69,7 @@ class Inventory:
     def _check_batch(value: object) -> str:
         text = require_text("批次号", value, max_length=32).upper()
         if not _BATCH_NO.match(text):
-            raise DomainError(
-                f"批次号格式应为大写字母数字组合（可含 -，4~32 位），收到 {text!r}"
-            )
+            raise DomainError(f"批次号格式应为大写字母数字组合（可含 -，4~32 位），收到 {text!r}")
         return text
 
     # ---------- 派生 ----------
