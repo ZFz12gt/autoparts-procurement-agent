@@ -482,3 +482,47 @@ def test_check_code_refuses_a_computed_path() -> None:
 def test_check_code_refuses_a_lookalike_directory() -> None:
     with pytest.raises(ParamError, match=r"只能打开 /work"):
         check_code("open('/workspace/a.txt').read()")
+
+
+# ---------------------------------------------------------------- 超时收尾
+
+
+class RecordingRunner:
+    """记录每条命令：超时之后必须能看到 docker rm --force <name>。"""
+
+    def __init__(self, raise_on_verb: str = "run") -> None:
+        self.calls: list[list[str]] = []
+        self._raise_on = raise_on_verb
+
+    async def __call__(self, argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
+        call = list(argv)  # type: ignore[arg-type]
+        self.calls.append(call)
+        if len(call) > 1 and call[1] == self._raise_on:
+            raise TimeoutError
+        return 0, "", ""
+
+
+async def test_timeout_removes_the_container_by_name() -> None:
+    """`process.kill()` 杀的是 docker 客户端，容器还在跑；死循环会一直跑到宿主重启。"""
+    runner = RecordingRunner()
+    sandbox = DockerSandbox(runner=runner)
+
+    with pytest.raises(BusinessError):
+        await sandbox.run("while True: pass")
+
+    run_call = next(call for call in runner.calls if call[1] == "run")
+    name = run_call[run_call.index("--name") + 1]
+    assert ["docker", "rm", "--force", name] in runner.calls
+
+
+def test_container_names_carry_the_pid_and_never_repeat() -> None:
+    """进程重启后同名容器还在时，`docker run --name` 会直接冲突，沙箱整个不可用。"""
+    import os
+
+    sandbox = DockerSandbox()
+    first, second = sandbox.argv(), sandbox.argv()
+
+    first_name = first[first.index("--name") + 1]
+    second_name = second[second.index("--name") + 1]
+    assert first_name != second_name
+    assert str(os.getpid()) in first_name

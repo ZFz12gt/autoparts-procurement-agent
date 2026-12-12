@@ -23,6 +23,7 @@ created ──start──> ready ──acquire──> busy ──ok────�
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -56,6 +57,18 @@ class ContainerState(StrEnum):
     BUSY = "busy"
     BROKEN = "broken"
     CLOSED = "closed"
+
+
+class _ContainerGoneError(Exception):
+    """``docker exec`` 时容器已经不在了（sleep 到期、被外部 rm、docker 重启）。"""
+
+
+#: docker 在容器不存在时的英文原话。用字串判断是因为 exec 只能从 stderr 读原因。
+_GONE_MARKERS = ("No such container", "is not running", "cannot exec in a stopped")
+
+
+def _container_gone(stderr: str) -> bool:
+    return any(marker in stderr for marker in _GONE_MARKERS)
 
 
 @dataclass
@@ -205,6 +218,12 @@ class SandboxPool:
             with record(reused=reused, collect=False) as stats:
                 try:
                     result = await self._exec(container, checked, args)
+                except _ContainerGoneError:
+                    # 预热容器 sleep 到期或被外部清掉：换一个再跑一次。
+                    # 不能把它当成「用户代码失败」——模型改代码也修不好一个不存在的容器。
+                    logger.info("预热容器已消失，换一个重试")
+                    container, _ = await self._take(owner)
+                    result = await self._exec(container, checked, args)
                 except Exception:
                     # 计数后就抛：这里不处理任何异常，只是不能让它漏出指标
                     stats.failures += 1
@@ -240,7 +259,9 @@ class SandboxPool:
             )
         self._counter += 1
         suffix = f"-u{abs(hash(user)) % 1000}" if user else ""
-        container = PooledContainer(name=f"{self._prefix}{suffix}-{self._counter}")
+        # 名字带 pid：上一轮进程留下的同名容器会让 docker run 直接报冲突，
+        # 重启后整个沙箱都用不了
+        container = PooledContainer(name=f"{self._prefix}{suffix}-{os.getpid()}-{self._counter}")
         # 先登记再启动：启动失败时它还在桶里，能被 _reap 清掉，不会漏一个容器
         self._bucket(user).append(container)
         argv = [
@@ -296,6 +317,10 @@ class SandboxPool:
             ) from exc
 
         container.uses += 1
+        if _container_gone(err):
+            # 非零退出码不一定是用户代码的问题：容器已经不在了，重试也白搭
+            await self._reap(container, "容器已消失")
+            raise _ContainerGoneError()
         if container.uses >= self._max_uses:
             await self._reap(container, "达到复用上限")
         else:

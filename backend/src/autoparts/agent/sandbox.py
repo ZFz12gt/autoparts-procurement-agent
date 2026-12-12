@@ -21,6 +21,7 @@ Docker 不存在时怎么办：**不降级到子进程**。宿主上直接 exec 
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
 import tempfile
@@ -259,6 +260,7 @@ class DockerSandbox:
         network: bool = False,
         collect: bool = False,
         seccomp: Path | None = SECCOMP_PROFILE,
+        name_prefix: str = "autoparts-sandbox",
     ) -> None:
         self._image = image
         self._timeout = timeout
@@ -267,6 +269,8 @@ class DockerSandbox:
         self._network = network
         self._collect = collect
         self._seccomp = seccomp
+        self._prefix = name_prefix
+        self._counter = 0
 
     @property
     def supports_files(self) -> bool:
@@ -276,9 +280,15 @@ class DockerSandbox:
     def supports_workdir(self) -> bool:
         return True
 
+    def _next_name(self) -> str:
+        """容器名带 pid：进程重启后同一个名字会撞车，容器就永远起不来。"""
+        self._counter += 1
+        return f"{self._prefix}-{os.getpid()}-{self._counter}"
+
     def argv(
         self,
         *args: str,
+        name: str | None = None,
         output_dir: str | None = None,
         mount: tuple[Path, str] | None = None,
         workdir: Path | None = None,
@@ -302,7 +312,10 @@ class DockerSandbox:
             # 可写的只有这一块——隔离强度不变，持久化的范围也说得很清楚。
             volumes.extend(["-v", f"{workdir}:{WORKSPACE_DIR}"])
         return [
+            # 带 --name 才能超时后按名字把容器删掉：kill 掉的只是 docker 客户端,
+            # 容器本身还在跑（死循环会一直跑下去）
             "docker", "run", "--rm", "--interactive",
+            "--name", name or self._next_name(),
             *volumes,
             *(["-w", WORKSPACE_DIR] if workdir is not None else []),
             *lockdown_args(network=self._network, seccomp=self._seccomp),
@@ -355,12 +368,14 @@ class DockerSandbox:
     ) -> SandboxResult:
         """执行一次。``collect`` 时多挂一个宿主目录并读回里面的文件。"""
         output_dir = tempfile.mkdtemp(prefix="autoparts-out-") if collect else None
+        name = self._next_name()
         # 技能可以在 front-matter 里声明自己的超时：一次抓网页和一次算账不是同一个量级
         budget = self._timeout if deadline is None else deadline
         try:
             exit_code, out, err = await self._runner(
                 self.argv(
                     *args,
+                    name=name,
                     output_dir=output_dir,
                     mount=mount,
                     workdir=workdir,
@@ -373,10 +388,15 @@ class DockerSandbox:
         except TimeoutError as exc:
             # 单独计入 timeouts：失败里混着超时和真错，而这两种的处置完全不同
             STATS.timeouts += 1
+            await self._force_remove(name)
             raise BusinessError(
                 f"沙箱执行超时（{budget:g} 秒）",
                 hint="检查是否写了死循环；换个更小的计算范围再试",
             ) from exc
+        except asyncio.CancelledError:
+            # 用户断开/请求取消：同样要收尾，否则死循环容器留在宿主上继续跑
+            await self._force_remove(name)
+            raise
         except FileNotFoundError as exc:
             raise InfrastructureError(
                 "沙箱不可用：本机没有 docker",
@@ -387,6 +407,14 @@ class DockerSandbox:
             if output_dir:
                 shutil.rmtree(output_dir, ignore_errors=True)
         return SandboxResult(exit_code=exit_code, stdout=out, stderr=err, files=files)
+
+    async def _force_remove(self, name: str) -> None:
+        """按名字删容器。``_run_process`` 超时只杀了 docker 客户端，容器还在跑。"""
+        try:
+            await self._runner(["docker", "rm", "--force", name], "", self._timeout)
+        except (FileNotFoundError, TimeoutError, OSError) as exc:
+            # 删不掉不该掩盖真正的错误（超时/取消）
+            logger.warning("删除沙箱容器 %s 失败：%s", name, exc)
 
     async def health_check(self) -> bool:
         """一次性容器没有「常驻」的东西可探，能探的只有 daemon 还活着。"""

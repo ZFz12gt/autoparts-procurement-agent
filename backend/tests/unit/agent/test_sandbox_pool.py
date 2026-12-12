@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Sequence
 
 import pytest
@@ -190,10 +191,12 @@ async def test_each_user_gets_its_own_container() -> None:
     await subject.run("print(2)", user="bob")
 
     assert docker.started == 2
-    assert [container.name for container in subject.snapshot()] == [
-        "autoparts-sandbox-u{}".format(abs(hash("alice")) % 1000) + "-1",
-        "autoparts-sandbox-u{}".format(abs(hash("bob")) % 1000) + "-2",
-    ]
+    alice = "autoparts-sandbox-u{}-".format(abs(hash("alice")) % 1000)
+    bob = "autoparts-sandbox-u{}-".format(abs(hash("bob")) % 1000)
+    names = [container.name for container in subject.snapshot()]
+    # 名字里带 pid：上一轮进程留下的同名容器会让 docker run 报冲突
+    assert names[0].startswith(alice) and names[1].startswith(bob)
+    assert str(os.getpid()) in names[0]
 
 
 async def test_the_same_user_reuses_its_container() -> None:
@@ -265,3 +268,35 @@ async def test_timeout_is_counted_separately_from_failure() -> None:
         await pool(docker).run("while True: pass")
 
     assert sandbox_stats.STATS.timeouts == before + 1
+
+
+class GoneDocker(FakeDocker):
+    """第一个容器在两次 exec 之间消失（sleep 到期 / 被外部 rm）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._gone = False
+
+    async def __call__(
+        self, argv: Sequence[str], stdin: str, _deadline: float
+    ) -> tuple[int, str, str]:
+        if list(argv)[1] == "exec" and not self._gone:
+            self._gone = True
+            self.execs += 1
+            self.calls.append(list(argv))
+            return 1, "", "Error response from daemon: No such container: gone"
+        return await super().__call__(argv, stdin, _deadline)
+
+
+async def test_missing_container_is_retried_transparently() -> None:
+    """容器没了不是「用户代码失败」：换一个重跑，模型不该被引去改代码。"""
+    docker = GoneDocker()
+    subject = pool(docker)
+
+    result = await subject.run("print(1)")
+
+    assert result.ok is True
+    assert "echo:" in result.stdout
+    assert docker.started == 2  # 换了一个干净的容器
+    assert any(call[1] == "rm" for call in docker.calls)
+    assert all(container.usable for container in subject.snapshot())

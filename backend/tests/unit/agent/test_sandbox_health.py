@@ -74,10 +74,14 @@ def test_pool_health_check_reaps_dead_containers() -> None:
     from autoparts.agent.sandbox_pool import SandboxPool
 
     calls: list[list[str]] = []
+    started: list[str] = []
 
     async def runner(argv: object, _stdin: str, _deadline: float) -> tuple[int, str, str]:
-        calls.append(list(argv))  # type: ignore[arg-type]
-        if list(argv)[1] == "exec" and list(argv)[2] == "autoparts-sandbox-2":  # type: ignore[index]
+        call = list(argv)  # type: ignore[arg-type]
+        calls.append(call)
+        if call[1] == "run":
+            started.append(call[call.index("--name") + 1])
+        if call[1] == "exec" and len(started) == 2 and call[2] == started[1]:
             raise TimeoutError
         return 0, "", ""
 
@@ -87,7 +91,7 @@ def test_pool_health_check_reaps_dead_containers() -> None:
     broken = asyncio.run(subject.health_check())
 
     assert broken == 1
-    assert [container.name for container in subject.snapshot()] == ["autoparts-sandbox-1"]
+    assert [container.name for container in subject.snapshot()] == [started[0]]
     assert any(call[1] == "rm" for call in calls)
 
 
