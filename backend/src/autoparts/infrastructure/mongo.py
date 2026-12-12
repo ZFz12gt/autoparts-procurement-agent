@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -76,6 +76,19 @@ def _to_doc(session: Session) -> dict[str, Any]:
     }
 
 
+def _aware(value: datetime | None) -> datetime:
+    """把从库里读回的时间补上 UTC 时区。
+
+    Mongo 存的是 UTC 毫秒，pymongo 默认**把时区剥掉**再交出来。原样序列化成
+    ``2026-12-12T15:30:00`` 之后，浏览器 ``new Date()`` 会按本地时间解释——
+    23:30 的操作在侧栏显示成 15:30，差的正是一个时区。写库时是带 UTC 的，
+    读回来丢掉的那份得补回去。
+    """
+    if value is None:
+        return now()
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
+
+
 def _from_doc(doc: dict[str, Any]) -> Session:
     return Session(
         id=str(doc["_id"]),
@@ -84,8 +97,8 @@ def _from_doc(doc: dict[str, Any]) -> Session:
         username=str(doc.get("username", "")),
         messages=[_message(item) for item in doc.get("messages", [])],
         display=[_display(item) for item in doc.get("display", [])],
-        created_at=doc.get("created_at") or now(),
-        updated_at=doc.get("updated_at") or now(),
+        created_at=_aware(doc.get("created_at")),
+        updated_at=_aware(doc.get("updated_at")),
     )
 
 

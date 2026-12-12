@@ -89,9 +89,14 @@ export default function Sidebar({
   );
 }
 
-/** 后端给的是 ISO 时间：列表里只显示「日期 时:分」，读者不关心秒和时区后缀。 */
+/** 后端给的是 ISO 时间：列表里只显示「日期 时:分」，读者不关心秒和时区后缀。
+ *
+ * 不带时区的串按 UTC 补 ``Z``：那边库里存的就是 UTC，而 ``new Date()`` 遇到无时区
+ * 的串会当本地时间——23:30 的操作会显示成 15:30，正好差一个时区。
+ */
 function shortTime(value: string): string {
-  const date = new Date(value);
+  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? value : `${value}Z`;
+  const date = new Date(zoned);
   if (Number.isNaN(date.getTime())) return value;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
