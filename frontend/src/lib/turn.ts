@@ -12,7 +12,7 @@
  */
 
 import { parseTodos, type Todo } from "./todos";
-import type { ChatEvent, Phase, ReviewCriterion } from "./types";
+import type { ChatEvent, PendingInterrupt, Phase, ReviewCriterion } from "./types";
 
 export type ToolStatus = "running" | "ok" | "failed";
 
@@ -58,6 +58,8 @@ export interface TurnState {
   settled: boolean;
   /** 等待人工审批的操作；不是 null 时界面必须挡住新的提问（后端也会 409）。 */
   pendingApproval: PendingApproval | null;
+  /** 等待用户补充数据的中断（例如缺订单字段）；不是 null 时同样挡住新提问。 */
+  pendingInterrupt: PendingInterrupt | null;
 }
 
 export const EMPTY_TURN: TurnState = {
@@ -70,6 +72,7 @@ export const EMPTY_TURN: TurnState = {
   sessionId: null,
   settled: false,
   pendingApproval: null,
+  pendingInterrupt: null,
 };
 
 let counter = 0;
@@ -119,6 +122,12 @@ export function fromHistory(session: {
     );
   }
   return { ...EMPTY_TURN, items, sessionId: session.id, settled: true };
+}
+
+/** 提交补充数据：本地动作，清掉卡片，随后由调用方接上后续事件流。 */
+export function resolveInterrupt(state: TurnState): TurnState {
+  if (!state.pendingInterrupt) return state;
+  return { ...state, pendingInterrupt: null, settled: false };
 }
 
 /** 提交审批结论：本地动作，清掉卡片并留一条记录，随后由调用方接上后续事件流。 */
@@ -290,6 +299,21 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
           tool: event.tool,
           reason: event.reason,
           args: event.args,
+        },
+        settled: true,
+      };
+
+    case "interrupt":
+      // 不另写一条说明：卡片本身就把缺什么说清楚了，再说一遍只是噪音
+      return {
+        ...state,
+        pendingInterrupt: {
+          approvalId: event.approvalId,
+          kind: event.kind,
+          message: event.message,
+          problems: event.problems,
+          missingFields: event.missingFields,
+          draft: event.draft,
         },
         settled: true,
       };

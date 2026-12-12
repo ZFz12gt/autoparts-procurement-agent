@@ -62,6 +62,64 @@ export async function streamChat(
 export type ApprovalDecision = "approve" | "reject";
 
 /**
+ * 把补充数据交回中断点（补订单字段这类非审批中断）。
+ *
+ * ``approvalId`` 必须用最新那一帧里的：后端会校验，旧页面重复提交会被拒。
+ */
+export async function resumeInterrupt(
+  sessionId: string,
+  approvalId: string,
+  data: Record<string, unknown>,
+  onEvent: (event: ChatEvent) => void,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}/api/chat/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, approval_id: approvalId, data }),
+    });
+  } catch {
+    onEvent({
+      type: "error",
+      message: "无法连接后端",
+      hint: `确认 ${API_BASE} 已经启动`,
+      errorType: "system",
+    });
+    return;
+  }
+
+  await consume(response, onEvent);
+}
+
+interface TurnStateWire {
+  sessionId?: string;
+  interrupted?: boolean;
+  pending?: Record<string, unknown> | null;
+}
+
+/**
+ * 读「这个会话是不是停在中断上」。
+ *
+ * 刷新页面后流已经断了，只能事后问一次：否则审批卡/补字段卡会凭空消失，
+ * 而会话实际上还在等，下一条消息直接被 400 挡住。
+ *
+ * 返回一帧与当时实时收到的一样的 approval / interrupt 事件，直接交给 reduce。
+ */
+export async function getPendingEvent(sessionId: string): Promise<ChatEvent | null> {
+  const response = await fetch(`${API_BASE}/api/chat/${encodeURIComponent(sessionId)}/state`);
+  if (!response.ok) return null;
+  const payload = (await response.json()) as TurnStateWire;
+  const pending = payload.interrupted ? payload.pending : null;
+  if (!pending) return null;
+  // 审批与补字段在事件名上就是两种卡片，恢复时也不能图省事统一成 interrupt
+  return toChatEvent({
+    event: pending.kind === "approval" ? "approval" : "interrupt",
+    data: pending,
+  });
+}
+
+/**
  * 提交审批结论，继续同一回合。
  *
  * 恢复也是一条 SSE 流（工具执行 + 模型后续输出都在里面），所以走同一套解析。
@@ -132,7 +190,13 @@ export async function collect(
 }
 
 export function isTerminal(event: ChatEvent): boolean {
-  return event.type === "done" || event.type === "error" || event.type === "approval";
+  // approval / interrupt 也是回合的临时终点：后面的帧要等用户动作才会来
+  return (
+    event.type === "done" ||
+    event.type === "error" ||
+    event.type === "approval" ||
+    event.type === "interrupt"
+  );
 }
 
 async function readJson(response: Response): Promise<unknown> {

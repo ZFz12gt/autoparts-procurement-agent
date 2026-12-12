@@ -295,3 +295,43 @@ describe("parseAll", () => {
     expect(events.map((e) => e.type)).toEqual(["start", "phase"]);
   });
 });
+
+describe("中断帧", () => {
+  it("补字段中断带齐 kind / problems / draft / approvalId", () => {
+    const event = toChatEvent({
+      event: "interrupt",
+      data: {
+        approvalId: "i2",
+        kind: "order_info",
+        message: "这张订单还差这些信息",
+        problems: [{ field: "lines", message: "还没有任何采购明细" }],
+        missingFields: ["lines"],
+        draft: { orderNumber: "PO1" },
+      },
+    });
+
+    expect(event).toEqual({
+      type: "interrupt",
+      approvalId: "i2",
+      kind: "order_info",
+      message: "这张订单还差这些信息",
+      problems: [{ field: "lines", message: "还没有任何采购明细" }],
+      missingFields: ["lines"],
+      draft: { orderNumber: "PO1" },
+    });
+  });
+
+  it("字段缺失时中断帧仍然可渲染（不抛错）", () => {
+    const event = toChatEvent({ event: "interrupt", data: {} });
+
+    expect(event).toMatchObject({ type: "interrupt", kind: "unknown", problems: [] });
+  });
+
+  it("token 带 source：子 Agent 的输出要能区分出来", () => {
+    expect(toChatEvent({ event: "token", data: { text: "的", source: "subagent" } })).toEqual({
+      type: "token",
+      text: "的",
+      source: "subagent",
+    });
+  });
+});

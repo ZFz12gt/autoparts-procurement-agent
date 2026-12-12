@@ -8,6 +8,7 @@ import {
   consumeTool,
   fromHistory,
   resolveApproval,
+  resolveInterrupt,
   type TurnItem,
 } from "./turn";
 import type { ChatEvent } from "./types";
@@ -439,5 +440,33 @@ describe("工具正文与截断", () => {
     ]);
 
     expect(state.items[0]).toMatchObject({ preview: '{"total":1}', truncated: false });
+  });
+});
+
+describe("中断卡", () => {
+  const interrupt = {
+    type: "interrupt" as const,
+    approvalId: "i1",
+    kind: "order_info",
+    message: "这张订单还差这些信息",
+    problems: [{ field: "lines", message: "还没有任何采购明细" }],
+    missingFields: ["lines"],
+    draft: { lines: [] },
+  };
+
+  it("中断帧转成待处理卡片并结束这一轮", () => {
+    const state = run([{ type: "start", sessionId: "s1" }, interrupt]);
+
+    expect(state.pendingInterrupt).toMatchObject({ approvalId: "i1", kind: "order_info" });
+    // 停在中断上：界面必须挡住新提问，否则后端会 400
+    expect(state.settled).toBe(true);
+  });
+
+  it("提交后清掉卡片，重新允许推流", () => {
+    const pending = run([interrupt]);
+    const submitted = resolveInterrupt(pending);
+
+    expect(submitted.pendingInterrupt).toBeNull();
+    expect(submitted.settled).toBe(false);
   });
 });

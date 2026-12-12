@@ -23,6 +23,26 @@ export interface ReviewCriterion {
   satisfied: boolean;
 }
 
+/** 中断帧里的字段问题（后端 order_info 的 problems）。 */
+export interface InterruptProblem {
+  field: string;
+  message: string;
+}
+
+/**
+ * 停在中断上等用户补充的详情。
+ *
+ * ``kind`` 决定渲染哪种卡片：``order_info`` 是补订单字段，其它值后端目前还没产出。
+ */
+export interface PendingInterrupt {
+  approvalId: string;
+  kind: string;
+  message: string;
+  problems: InterruptProblem[];
+  missingFields: string[];
+  draft: unknown;
+}
+
 export type ChatEvent =
   | { type: "start"; sessionId: string }
   | { type: "token"; text: string; source?: string }
@@ -49,6 +69,15 @@ export type ChatEvent =
       tool: string;
       args: unknown;
       reason: string;
+    }
+  | {
+      type: "interrupt";
+      approvalId: string;
+      kind: string;
+      message: string;
+      problems: InterruptProblem[];
+      missingFields: string[];
+      draft: unknown;
     }
   | { type: "done"; sessionId: string; answer: string; toolCalls: number }
   | { type: "error"; message: string; hint?: string; errorType?: string };
@@ -83,6 +112,21 @@ function criteriaOf(value: unknown): ReviewCriterion[] {
     const item = raw as Record<string, unknown>;
     if (typeof item.text !== "string") return [];
     return [{ text: item.text, satisfied: item.satisfied === true }];
+  });
+}
+
+function namesOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function problemsOf(value: unknown): InterruptProblem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw) => {
+    if (typeof raw !== "object" || raw === null) return [];
+    const item = raw as Record<string, unknown>;
+    if (typeof item.field !== "string" || typeof item.message !== "string") return [];
+    return [{ field: item.field, message: item.message }];
   });
 }
 
@@ -144,6 +188,16 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
         tool: str(data.tool),
         args: data.arguments,
         reason: str(data.reason),
+      };
+    case "interrupt":
+      return {
+        type: "interrupt",
+        approvalId: str(data.approvalId),
+        kind: str(data.kind, "unknown"),
+        message: str(data.message),
+        problems: problemsOf(data.problems),
+        missingFields: namesOf(data.missingFields),
+        draft: data.draft,
       };
     case "done":
       return {

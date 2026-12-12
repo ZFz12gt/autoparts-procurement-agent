@@ -8,13 +8,19 @@
  * 把它放进纯函数，就能用单测钉住，而不是靠人眼在真实点击里发现。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import Chart from "@/components/Chart";
-import { ApprovalCard, MissingForm } from "@/components/HumanInTheLoop";
+import { ApprovalCard, InterruptCard, MissingForm } from "@/components/HumanInTheLoop";
 import Markdown from "@/components/Markdown";
 import PhaseBar from "@/components/PhaseBar";
-import { streamChat, submitApproval, type ApprovalDecision } from "@/lib/api";
+import {
+  getPendingEvent,
+  resumeInterrupt,
+  streamChat,
+  submitApproval,
+  type ApprovalDecision,
+} from "@/lib/api";
 import { parseArtifact } from "@/lib/artifact";
 import { parseChart } from "@/lib/chart";
 import { parseForm } from "@/lib/form";
@@ -28,6 +34,7 @@ import {
   fromHistory,
   reduce,
   resolveApproval,
+  resolveInterrupt,
   type TurnItem,
   type TurnState,
 } from "@/lib/turn";
@@ -51,9 +58,22 @@ export default function ChatPanel({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // 刷新页面后恢复「有一张卡在等我」：流已经断了，只能事后问一次后端。
+  // 不恢复的话卡凭空消失，而会话实际上还在等，下一条消息直接被 400 挡住。
+  useEffect(() => {
+    if (!initialSessionId) return;
+    let alive = true;
+    void getPendingEvent(initialSessionId).then((event) => {
+      if (alive && event) setState((current) => reduce(current, event));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [initialSessionId]);
+
   async function send(picked?: string) {
     const message = (picked ?? draft).trim();
-    if (!message || busy || state.pendingApproval) return;
+    if (!message || busy || state.pendingApproval || state.pendingInterrupt) return;
 
     setDraft("");
     setBusy(true);
@@ -74,6 +94,17 @@ export default function ChatPanel({
     setBusy(true);
     setState((current) => resolveApproval(current, decision));
     await submitApproval(state.sessionId, pending.approvalId, decision, dispatchEvent);
+    setBusy(false);
+    onTurnEnd?.();
+  }
+
+  async function submitInterrupt(data: Record<string, unknown>) {
+    const pending = state.pendingInterrupt;
+    if (!pending || !state.sessionId || busy) return;
+
+    setBusy(true);
+    setState((current) => resolveInterrupt(current));
+    await resumeInterrupt(state.sessionId, pending.approvalId, data, dispatchEvent);
     setBusy(false);
     onTurnEnd?.();
   }
@@ -122,6 +153,13 @@ export default function ChatPanel({
         {state.pendingApproval ? (
           <ApprovalCard pending={state.pendingApproval} disabled={busy} onDecide={(d) => void decide(d)} />
         ) : null}
+        {state.pendingInterrupt ? (
+          <InterruptCard
+            pending={state.pendingInterrupt}
+            disabled={busy}
+            onSubmit={(data) => void submitInterrupt(data)}
+          />
+        ) : null}
         {busy ? (
           <div className="status" role="status">
             {state.phaseLabel || "正在处理"}…
@@ -147,7 +185,7 @@ export default function ChatPanel({
         <button
           type="button"
           onClick={() => void send()}
-          disabled={busy || !draft.trim() || state.pendingApproval !== null}
+          disabled={busy || !draft.trim() || state.pendingApproval !== null || state.pendingInterrupt !== null}
         >
           发送
         </button>

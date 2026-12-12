@@ -861,3 +861,24 @@ body {
   text-align: center;
   color: #58c98a;
 }
+
+/* 补字段中断卡与表单卡同色系：它们都是「需要你填东西」的一类 */
+.card.interrupt {
+  border-color: #1d3f66;
+  background: #101722;
+}
+
+.card.interrupt .tag {
+  color: #7dd3fc;
+  border-color: #1d3f66;
+}
+
+.line-row {
+  display: flex;
+  gap: 8px;
+}
+
+.line-row input {
+  flex: 1;
+  min-width: 0;
+}
