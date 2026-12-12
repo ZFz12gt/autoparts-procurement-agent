@@ -59,7 +59,13 @@ from ..agent.sandbox import (
 )
 from ..agent.sandbox_files import sandbox_file_tools
 from ..agent.sandbox_pool import SandboxPool
-from ..agent.skills import SkillResult, SkillRun, index_prompt, load_skills, skill_tools
+from ..agent.skills import (
+    SKILLS_SLOT,
+    SkillLibrary,
+    SkillResult,
+    SkillRun,
+    skill_tools,
+)
 from ..agent.subagents import build_delegate_tool, load_subagents
 from ..agent.tracing import InMemoryTraceStore, MongoTraceStore
 from ..agent.web import web_tools
@@ -159,6 +165,9 @@ def _skill_runner(
             mount=mount,
             # 只有声明的技能才多挂一个可写的 /output：不声明就不该有写出通道
             collect=bool(run.artifacts),
+            # 解释器与超时也来自技能文件：抓网页和算账不是同一个量级
+            interpreter=run.interpreter,
+            deadline=run.timeout,
         )
         return SkillResult(
             exit_code=result.exit_code,
@@ -282,14 +291,15 @@ def create_app(
                 logger.warning("建索引失败，按缺索引继续：%s", exc)
         prompt = load_prompt(settings=resolved)
         memory_config = MemoryConfig.from_settings(resolved)
-        # 技能索引追加在系统提示末尾：只有名字和一句话，正文靠 load_skill 按需取
-        skills = load_skills(resolved.skills_dir)
-        skill_index = index_prompt(skills)
-        if skill_index:
-            prompt = f"{prompt}\n\n{skill_index}\n"
+        # 技能目录的实时视图：索引与工具目录共用同一份，改完文件下一轮就生效。
+        skill_library = SkillLibrary(resolved.skills_dir)
+        skills = skill_library()
         if memory_config.tools_enabled:
             # 工具开着却不告诉模型怎么用，等于把一个能力藏在工具箱里
             prompt = f"{prompt}\n{MEMORY_USAGE_PROMPT}\n"
+        # 只注入槽位，不注入索引：索引由 SkillCatalogMiddleware 每轮重填。
+        # 拼死字符串的话，改一份手册就得重启进程。
+        prompt = f"{prompt}\n{SKILLS_SLOT}\n"
         logger.info(
             "starting: version=%s env=%s prompts=%s",
             __version__,
@@ -358,7 +368,7 @@ def create_app(
                 # store 一路传下去，技能声明的产物才能变成用户可下载的文件。
                 extras.extend(
                     skill_tools(
-                        skills,
+                        skill_library,
                         runner=_skill_runner(resolved, sandbox),
                         store=files_store,
                     )
@@ -395,6 +405,8 @@ def create_app(
                         [*tools, *extras],
                         model=resolved_model,
                         specs=load_subagents(resolved.subagents_dir),
+                        # 子 Agent 也要看得见技能目录，否则它们手里的 read_skill 等于盲取
+                        skills=skill_library,
                     )
                 )
             agent = build_agent(
@@ -417,6 +429,8 @@ def create_app(
                         for task_type, keywords in harness.task_types.items()
                     },
                     sandbox=sandbox,
+                    # 技能索引每轮重填：技能是运行期资产，改完不用重启
+                    skills=skill_library,
                     # 调用上限是部署参数（MAX_MODEL_CALLS / MAX_TOOL_CALLS）：
                     # 不同模型的「想不清楚但一直想」阈值差得很远，不该写死在代码里。
                     limits=CallLimits(

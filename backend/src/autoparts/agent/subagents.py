@@ -13,13 +13,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, tool
@@ -27,6 +28,7 @@ from langchain_core.tools import BaseTool, tool
 from ..shared.errors import BusinessError
 from ..shared.log import get_logger
 from .harness.approval import APPROVAL_TOOLS, ApprovalMiddleware, _normalize_decisions
+from .skills import FETCH_TOOL, LIST_TOOL, READ_TOOL, SKILLS_SLOT, Skill, SkillCatalogMiddleware
 
 __all__ = [
     "ANALYST_PROMPT",
@@ -302,6 +304,25 @@ def subagent_tools(tools: Sequence[BaseTool], spec: SubAgentSpec) -> list[BaseTo
     return matched
 
 
+def _with_skill_readers(
+    granted: Sequence[BaseTool], tools: Sequence[BaseTool]
+) -> list[BaseTool]:
+    """把技能读取工具补进子 Agent 的工具表。
+
+    子 Agent 的 ``allow`` 是按业务职责写的（``order_``、``supplier_``），不会提到
+    ``read_skill``；但技能目录已经写进它的提示词了。两者同时对不上，模型只会去调一个
+    不存在的工具——一次白跑，还可能把「查不到」当成结论。这三个工具只读，
+    补进来不改变任何权限边界。
+    """
+    have = {tool.name for tool in granted}
+    extra = [
+        tool
+        for tool in tools
+        if tool.name in (LIST_TOOL, READ_TOOL, FETCH_TOOL) and tool.name not in have
+    ]
+    return [*granted, *extra]
+
+
 def _match(tools: Sequence[BaseTool], pattern: str) -> list[BaseTool]:
     """按「精确 → 前缀_ → 子串」匹配工具名。
 
@@ -327,8 +348,14 @@ def build_delegate_tool(
     *,
     model: BaseChatModel,
     specs: Sequence[SubAgentSpec] | None = None,
+    skills: Callable[[], tuple[Skill, ...]] | None = None,
 ) -> BaseTool:
     """造一个委派工具。图在装配时按子 Agent 各建一张（图不可变，建一次就复用）。
+
+    ``skills`` 给了就给每个子 Agent 的提示词留一个技能目录槽位，并挂上刷新中间件：
+    子 Agent 手里虽然有 ``read_skill``，看不到目录就不知道读哪一份（盲取）。
+    ``run_skill`` 仍然在 ``SUBAGENT_DENIED`` 里：子图里跑脚本只会把「子任务失败」
+    变成一个很难解释的空结论。
 
     可写子 Agent 的子图里装 ``ApprovalMiddleware``：写操作在子图里同样会 interrupt，
     一路穿回主图的 checkpointer（已用 spike 验证：每笔写只执行一次，恢复时已完成的
@@ -350,11 +377,22 @@ def build_delegate_tool(
             granted = [tool for tool in granted if tool.name not in gaps]
         if gaps and spec.writable:
             logger.info("可写子 Agent %s 的写工具（均需审批）：%s", spec.name, gaps)
+        # 技能目录：子 Agent 也要看得见，否则它手里的 read_skill 等于盲取
+        prompt = spec.system_prompt
+        stack: list[AgentMiddleware] = (
+            [ApprovalMiddleware(spec.interrupt_on)] if spec.writable else []
+        )
+        if skills is not None:
+            # 目录写进提示词了，读取工具就必须真的到手：否则「用 read_skill 取正文」
+            # 只是一张画给模型看、它却走不了的地图。这三个工具只读，不给它们额外的权力。
+            granted = _with_skill_readers(granted, tools)
+            prompt = f"{prompt}\n{SKILLS_SLOT}\n"
+            stack.append(SkillCatalogMiddleware(skills))
         graphs[spec.name] = create_agent(
             model,
             granted,
-            system_prompt=spec.system_prompt,
-            middleware=([ApprovalMiddleware(spec.interrupt_on)] if spec.writable else []),
+            system_prompt=prompt,
+            middleware=stack,
             name=f"autoparts-{spec.name}",
         )
     catalogue = {spec.name: spec for spec in resolved}

@@ -31,6 +31,7 @@ from langchain_core.tools import BaseTool
 from ...shared.errors import AppError, BusinessError
 from ...shared.log import get_logger
 from ..memory import MemoryBackend, MemoryConfig, MemoryInjectionMiddleware, MemoryUpdateMiddleware
+from ..skills import Skill, SkillCatalogMiddleware
 from ..state import HarnessState
 from .approval import ApprovalMiddleware
 from .circuit_breaker import CircuitBreakerMiddleware
@@ -178,11 +179,12 @@ def build_middlewares(
     limits: CallLimits | None = None,
     breaker: bool = True,
     sandbox: HealthProbe | None = None,
+    skills: Callable[[], tuple[Skill, ...]] | None = None,
 ) -> list[AgentMiddleware]:
     """装配中间件。**顺序即执行顺序**：
 
-    工具调用补洞 → 上下文 → 长期记忆 → 预热 → 阶段 → 沙箱熔断 → 审批 → 调用上限
-    → 异常兜底 → 记忆更新。
+    工具调用补洞 → 上下文 → 长期记忆 → 技能目录 → 预热 → 阶段 → 沙箱熔断 → 审批
+    → 调用上限 → 异常兜底 → 记忆更新。
 
     两条位置上的讲究：
     - ``ToolErrorMiddleware`` 放最后（工具阶段最内层）：它兜住前面所有中间件在工具阶段
@@ -209,6 +211,9 @@ def build_middlewares(
     if memory is not None:
         # 记忆段落在上下文之后：模型先看日期和任务类型，再看「用户以前说过什么」
         middlewares.append(MemoryInjectionMiddleware(memory, memory_config))
+    if skills is not None:
+        # 技能目录紧跟上下文：它也是「这一轮能用什么」的事实，而不是对话历史
+        middlewares.append(SkillCatalogMiddleware(skills))
     if warm_memory is not None:
         middlewares.append(WarmMemoryMiddleware(warm_memory))
     middlewares.append(HarnessPhaseMiddleware(config, today=today))

@@ -20,6 +20,7 @@ from tests.fakes import ScriptedChatModel
 from autoparts.agent.harness.approval import APPROVAL_TOOLS
 from autoparts.agent.harness.config import load_harness_config
 from autoparts.agent.harness.middlewares import build_middlewares
+from autoparts.agent.skills import SkillCatalogMiddleware, SkillLibrary, skill_tools
 from autoparts.agent.subagents import (
     DELEGATE_TOOL,
     SubAgentSpec,
@@ -291,6 +292,50 @@ def test_delegate_forwards_the_answer() -> None:
 
     assert delegate.name == DELEGATE_TOOL
     assert asyncio.run(delegate.ainvoke({"task": "统计一下"})) == "结论：查询正常。"
+
+
+def test_subagent_prompt_carries_the_skill_catalog(tmp_path: Path) -> None:
+    """子 Agent 手里有 read_skill，看不到目录就只能是盲取。"""
+    (tmp_path / "demo.md").write_text(
+        "---\nname: demo\ndescription: 演示用\n---\n\n正文。\n", encoding="utf-8"
+    )
+    scripted = model()
+    delegate = build_delegate_tool(TOOLS, model=scripted, skills=SkillLibrary(tmp_path))
+
+    asyncio.run(delegate.ainvoke({"task": "统计一下"}))
+
+    system = str(scripted.calls[0][0].content)
+    assert "builtin/demo" in system        # 目录填进了槽位
+    assert "SKILLS_CATALOG" not in system  # 槽位本身不该留在提示词里
+
+
+def test_subagent_gets_the_skill_readers_with_the_catalog(tmp_path: Path) -> None:
+    """目录给了却读不到 = 画了张走不了的地图。读取工具只读，补进来不放开任何权限。"""
+    (tmp_path / "demo.md").write_text(
+        "---\nname: demo\ndescription: 演示用\n---\n\n正文。\n", encoding="utf-8"
+    )
+    library = SkillLibrary(tmp_path)
+    readers = skill_tools(library)
+    scripted = model()
+
+    delegate = build_delegate_tool([*TOOLS, *readers], model=scripted, skills=library)
+
+    asyncio.run(delegate.ainvoke({"task": "统计一下"}))
+    granted = {tool.name for tool in scripted.bound_tools}
+    assert {"list_skills", "read_skill", "read_skill_resource"} <= granted
+    assert "run_skill" not in granted  # 子图里跑脚本只会把失败变成一个空结论
+
+
+def test_middleware_is_part_of_the_agent_stack(tmp_path: Path) -> None:
+    """装配这一层最容易漏：中间件没挂上，槽位就永远是个注释。"""
+    from autoparts.agent.harness.config import load_harness_config
+    from autoparts.agent.harness.middlewares import build_middlewares
+
+    stack = build_middlewares(load_harness_config(), skills=SkillLibrary(tmp_path))
+
+    assert any(isinstance(item, SkillCatalogMiddleware) for item in stack)
+    without = build_middlewares(load_harness_config())
+    assert not any(isinstance(item, SkillCatalogMiddleware) for item in without)
 
 
 def test_unknown_agent_lists_the_available_ones() -> None:
