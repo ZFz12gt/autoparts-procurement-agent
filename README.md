@@ -112,7 +112,7 @@ cd backend
 uv sync --group dev
 cp .env.example .env          # 填入 DEEPSEEK_API_KEY
 uv run python -m autoparts.infrastructure.mock_erp   # 终端 1：假 ERP（8081）
-uv run python -m autoparts.mcp                       # 终端 2：MCP Server（8080）
+uv run python -m autoparts.mcp                       # 终端 2：MCP Server（9000）
 uv run python -m autoparts.api                       # 终端 3：API（8000）
 ```
 

@@ -160,7 +160,9 @@ class Settings(BaseSettings):
     @field_validator("deepseek_api_key")
     @classmethod
     def _check_key_shape(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is None:
+        # 空字符串等同于没填：.env.example 里就是 `DEEPSEEK_API_KEY=`，照拄一份后
+        # 假 ERP / MCP Server 仍应能启动（它们不调模型，见 require_llm_key 的注释）
+        if value is None or not value.get_secret_value().strip():
             return None
         if len(value.get_secret_value().strip()) < 8:
             raise ValueError("长度至少 8 位，看起来不是一个有效的 API Key")
