@@ -14,12 +14,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -38,6 +39,15 @@ class AgentRuntime:
 
     graph: CompiledStateGraph[Any, Any, Any, Any]
     tools: tuple[BaseTool, ...]
+    #: 主图步数上限；0 = 用 LangGraph 默认（25，只适合测试）
+    recursion_limit: int = 0
+
+    def config(self, **extra: Any) -> RunnableConfig:
+        """调图时的 config。步数上限只在这里加，调用方不必各自记得。"""
+        config: dict[str, Any] = dict(extra)
+        if self.recursion_limit > 0:
+            config["recursion_limit"] = self.recursion_limit
+        return cast(RunnableConfig, config)
 
 
 def build_agent(
@@ -47,6 +57,7 @@ def build_agent(
     prompt: str | None = None,
     middlewares: Sequence[AgentMiddleware] = (),
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    recursion_limit: int = 0,
 ) -> AgentRuntime:
     """装配 Agent。模型/提示词/中间件都可注入（测试用），默认取配置与 prompts/main.md。"""
     resolved = model or get_tool_model()
@@ -60,7 +71,7 @@ def build_agent(
         state_schema=HarnessState,
         name="autoparts-agent",
     )
-    return AgentRuntime(graph=graph, tools=tuple(tools))
+    return AgentRuntime(graph=graph, tools=tuple(tools), recursion_limit=recursion_limit)
 
 
 async def ask(
@@ -70,7 +81,9 @@ async def ask(
     history: Sequence[BaseMessage] = (),
 ) -> str:
     """跑一轮对话，返回最终回答（不含工具调用过程的中间消息）。"""
-    state = await runtime.graph.ainvoke({"messages": [*history, HumanMessage(question)]})
+    state = await runtime.graph.ainvoke(
+        {"messages": [*history, HumanMessage(question)]}, config=runtime.config()
+    )
     return _final_text(state["messages"])
 
 

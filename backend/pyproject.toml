@@ -66,7 +66,9 @@ ignore = ["RUF001", "RUF002", "RUF003", "TID252"]
 # 技能脚本天生要抓网页：scheme 由脚本自己的 guard() 卡住（只放 http/https + 公网）
 "skills/**" = ["S310"]
 # 评测/压测脚本是运维工具，不是服务进程：跑一次就退出，env 直接读反而少一层间接。
+# 巡检脚本（scripts/）同理。
 "evals/**" = ["TID251"]
+"scripts/**" = ["TID251"]
 # 假 ERP 的规模参数在 import 期就定下（目录数据要按同一规模生成），不进 Settings；
 # 种子数据是演示与压测用的，也不需要密码学强度的随机
 "src/autoparts/infrastructure/mock_erp/synthetic.py" = ["S311", "TID251"]

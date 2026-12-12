@@ -439,6 +439,8 @@ def create_app(
                     ),
                 ),
                 checkpointer=mongo.checkpointer if mongo else InMemorySaver(),
+                # 比 CallLimits 更宽松的图步数兜底，否则默认的 25 步会先报一个看不懂的错误
+                recursion_limit=resolved.graph_recursion_limit,
             )
             app.state.context = AppContext(
                 tools=tuple(tools),

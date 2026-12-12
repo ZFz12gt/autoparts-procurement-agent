@@ -244,6 +244,20 @@ class Settings(BaseSettings):
         host = _LOOPBACK if self.mcp_host == "0.0.0.0" else self.mcp_host  # noqa: S104
         return f"http://{host}:{self.mcp_port}/sse"
 
+    @property
+    def graph_recursion_limit(self) -> int:
+        """主图最大步数（LangGraph 的 ``recursion_limit``）。
+
+        LangGraph 默认只有 25 步。本项目自己的止损是 ``MAX_MODEL_CALLS`` /
+        ``MAX_TOOL_CALLS``，而一次模型调用加一次工具回填往往就吃掉 3～4 个超步，
+        四阶段中间件还要推进——于是**图上先炸**，报的是「Recursion limit of 25
+        reached」，一个只有我们自己才看得懂的错误，而不是「模型调用次数超限」
+        那条能照着做的提示。
+
+        所以按调用上限放大：保证 ``CallLimitMiddleware`` 先到，图只当个宽容的兜底。
+        """
+        return 4 * (self.max_model_calls + self.max_tool_calls) + 20
+
     def safe_dict(self) -> dict[str, object]:
         """可安全写进日志/启动信息的配置快照。"""
         return {

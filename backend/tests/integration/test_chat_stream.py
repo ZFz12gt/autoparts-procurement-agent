@@ -44,7 +44,11 @@ async def chat_client(
         tool_source=mcp_server,
         model=model,
         store=store or InMemoryConversationStore(),
-        reviewer=reviewer,
+        # 默认给一个「一定判通过」的 grader。不给的话评审会用脚本模型自己当判官，
+        # 它只会重复同一句答案，于是被打回重试到 max_iterations——帧里就会
+        # 出现好几轮 phase/review，这些用例断言了个寂寞（改动前它们能过，
+        # 只是因为图先撞上 LangGraph 默认的 25 步）。
+        reviewer=reviewer or ReviewGate(DEFAULT_CONFIG, grader=RecordingGrader()),
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
