@@ -47,22 +47,32 @@ target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "N", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "ASYNC", "S", "RUF", "TID"]
 # RUF001/002/003 报全角标点「看起来像 ASCII」，本项目注释与文档用中文全角标点，
 # 属于误报，全局关闭。
-ignore = ["RUF001", "RUF002", "RUF003"]
+# TID252 报相对 import（`from ...domain`）：分层目录里相对路径比 `autoparts.xxx` 短，
+# 且搬模块时不用改 import，是刻意选择。TID 里只要 TID251（banned-api）。
+ignore = ["RUF001", "RUF002", "RUF003", "TID252"]
 
 [tool.ruff.lint.per-file-ignores]
 # SSE 测试里刻意保留嵌套 async with：合并成一行之后既超行宽，也看不清
 # 「连上应用 → 发起流式请求」这两层生命周期的边界。
 "tests/integration/test_chat_stream.py" = ["SIM117"]
-# 假 ERP 的种子数据是演示与压测用的，不需要密码学强度的随机
-"src/autoparts/infrastructure/mock_erp/synthetic.py" = ["S311"]
 # 测试里必然有假密钥/假监听地址，也会在 async 用例里同步造文件（替身不需要真异步）
-"tests/**" = ["S101", "S104", "S105", "S106", "ASYNC240"]
+"tests/**" = ["S101", "S104", "S105", "S106", "ASYNC240", "TID251"]
 "tasks.py" = ["S603", "S607"]  # 开发任务脚本需要调用本地工具
 # 技能脚本天生要抓网页：scheme 由脚本自己的 guard() 卡住（只放 http/https + 公网）
 "skills/**" = ["S310"]
+# 评测/压测脚本是运维工具，不是服务进程：跑一次就退出，env 直接读反而少一层间接。
+"evals/**" = ["TID251"]
+# 假 ERP 的规模参数在 import 期就定下（目录数据要按同一规模生成），不进 Settings；
+# 种子数据是演示与压测用的，也不需要密码学强度的随机
+"src/autoparts/infrastructure/mock_erp/synthetic.py" = ["S311", "TID251"]
+
+# 环境变量只允许在 settings.py 读（那里有校验、有默认值、能一眼看全部清单）
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"os.environ".msg = "配置只走 autoparts.settings.get_settings()（settings.py 是唯一读环境变量的地方）"
+"os.getenv".msg = "配置只走 autoparts.settings.get_settings()（settings.py 是唯一读环境变量的地方）"
 
 [tool.ruff.lint.isort]
 known-first-party = ["autoparts"]

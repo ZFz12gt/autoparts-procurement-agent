@@ -150,7 +150,10 @@ def _first(events: list[tuple[str, dict[str, Any]]], wanted: str) -> dict[str, A
 async def run(args: argparse.Namespace) -> None:
     install_model()
     settings = get_settings()
-    mongo = MongoClient(settings.mongo_uri or _env("MONGO_URI"), serverSelectionTimeoutMS=5000)
+    if not settings.mongo_uri:
+        # 压测要读 checkpoint 体积，内存存储量不出来
+        raise SystemExit("缺少 MONGO_URI")
+    mongo = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
     database = mongo[settings.mongo_db]
 
     RESULTS.mkdir(parents=True, exist_ok=True)
