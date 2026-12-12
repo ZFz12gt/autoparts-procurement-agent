@@ -6,7 +6,9 @@
 - 不管：字段含义、领域实体转换（那是 mappers 的事）、业务分支（那是 repository 的事）。
 
 重试策略刻意写得很保守：
-- 只对网络错误和 5xx 重试，4xx 一律不重试（参数错了重试一万次也还是错）；
+- **只有 GET 重试**。POST/PUT 没有幂等键，重发一次就是再入库一次、再建一张单；
+  超时也绝不重试——「超时」和「没执行」是两回事，ERP 那边可能已经落库了。
+- 对网络错误和 5xx 重试，4xx 一律不重试（参数错了重试一万次也还是错）；
 - 退避时间可注入（测试里传 0），不引第三方重试库——这段逻辑只有 15 行，
   引一个库反而要多读一份文档。
 """
@@ -106,8 +108,10 @@ class ErpClient:
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         last_error: Exception | None = None
+        # 写请求不重试：ERP 的 POST/PUT 没有幂等键，重发就会重复落库。
+        max_retries = self._max_retries if method.upper() == "GET" else 0
 
-        for attempt in range(self._max_retries + 1):
+        for attempt in range(max_retries + 1):
             if attempt and self._backoff:
                 await asyncio.sleep(self._backoff * 2 ** (attempt - 1))
             try:
@@ -126,7 +130,7 @@ class ErpClient:
                 )
                 continue
 
-            if response.status_code in _RETRYABLE_STATUS and attempt < self._max_retries:
+            if response.status_code in _RETRYABLE_STATUS and attempt < max_retries:
                 last_error = httpx.HTTPStatusError(
                     f"ERP 返回 {response.status_code}", request=response.request, response=response
                 )
@@ -139,7 +143,7 @@ class ErpClient:
             return self._handle_response(response, method, path, attempts=attempt + 1)
 
         raise InfrastructureError(
-            f"ERP 请求失败（{method} {path}，已尝试 {self._max_retries + 1} 次）："
+            f"ERP 请求失败（{method} {path}，已尝试 {max_retries + 1} 次）："
             f"{type(last_error).__name__}: {last_error}",
             context={"method": method, "path": path},
         )
