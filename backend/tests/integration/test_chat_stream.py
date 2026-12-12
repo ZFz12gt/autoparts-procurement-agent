@@ -582,3 +582,22 @@ async def test_review_result_is_persisted_for_the_session_state(
     assert state["interrupted"] is False  # 事后写状态不能凭空弄出一个中断
     assert state["review"]["verdict"] == "satisfied"
     assert state["review"]["attempt"] == 1
+
+
+class BrokenStore(InMemoryConversationStore):
+    """落库必炸：模拟 Mongo 抖动或会话被 LRU 淘汰。"""
+
+    async def aappend(self, *args: Any, **kwargs: Any) -> Session:
+        raise RuntimeError("mongo 抖了一下")
+
+
+async def test_persist_failure_still_emits_done(mcp_server: FastMCP) -> None:
+    """答案已经发完了，落库失败不能把 done 帧吞掉——前端会按契约一直转圈。"""
+    model = ScriptedChatModel(responses=[AIMessage(content="在的")])
+    async with chat_client(mcp_server, model, store=BrokenStore()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "在吗"}) as response:
+            events = await read_events(response)
+
+    assert "error" not in names(events)
+    assert events[-1][0] == "done"
+    assert events[-1][1]["answer"] == "在的"

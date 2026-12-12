@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -469,15 +469,18 @@ async def _turn_locked(
         return
 
     await _save_review(context, session_id, review)
-    await context.store.aappend(
-        session_id,
-        [HumanMessage(message), AIMessage(turn.answer)],
-        display=[
-            DisplayMessage(role="user", content=message),
-            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn)),
-        ],
+    await _persist(
+        context.store.aappend(
+            session_id,
+            [HumanMessage(message), AIMessage(turn.answer)],
+            display=[
+                DisplayMessage(role="user", content=message),
+                DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn)),
+            ],
+        ),
+        what="本轮对话",
     )
-    await _save_trace(context, trace, status="done")
+    await _persist(_save_trace(context, trace, status="done"), what="trace")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -539,14 +542,17 @@ async def _resume_locked(
         yield _crashed()
         return
 
-    await context.store.aappend(
-        session_id,
-        [AIMessage(turn.answer)],
-        display=[
-            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
-        ],
+    await _persist(
+        context.store.aappend(
+            session_id,
+            [AIMessage(turn.answer)],
+            display=[
+                DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
+            ],
+        ),
+        what="审批恢复的对话",
     )
-    await _save_trace(context, trace, status="done")
+    await _persist(_save_trace(context, trace, status="done"), what="trace")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -598,14 +604,17 @@ async def _resume_data_locked(
         yield _crashed()
         return
 
-    await context.store.aappend(
-        session_id,
-        [AIMessage(turn.answer)],
-        display=[
-            DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
-        ],
+    await _persist(
+        context.store.aappend(
+            session_id,
+            [AIMessage(turn.answer)],
+            display=[
+                DisplayMessage(role="assistant", content=turn.answer, tool_calls=_cards_of(turn))
+            ],
+        ),
+        what="补充信息后的对话",
     )
-    await _save_trace(context, trace, status="done")
+    await _persist(_save_trace(context, trace, status="done"), what="trace")
     yield done_event(session_id, turn.answer, turn.tool_calls)
 
 
@@ -888,6 +897,19 @@ def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
         trace.tool_finished(
             run_id, str(event.get("name", "")), ok=ok, error_type=error_type
         )
+
+
+async def _persist(coro: Awaitable[None], what: str) -> None:
+    """落库失败只记日志——答案已经在手里，终止帧不能因为存储抖动而消失。
+
+    done 帧在异常边界之外曾经是「答案已发完、界面永远转圈」的直接原因：
+    Mongo 抖动或会话被 LRU 淘汰时 aappend/asave 抛出异常穿过生成器，
+    SSE 直接断掉，既没有 done 也没有 error。
+    """
+    try:
+        await coro
+    except Exception as exc:
+        logger.exception("%s 落库失败，记录可能不完整（答案仍照常发出）：%s", what, exc)
 
 
 async def _save_trace(
