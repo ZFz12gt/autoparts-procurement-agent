@@ -334,9 +334,19 @@ def _has_pending_tool_calls(state: Any) -> bool:
 
 
 def _already_injected(state: Any, *, tag: str) -> bool:
-    return any(
-        isinstance(message, SystemMessage)
-        and isinstance(message.content, str)
-        and message.content.startswith(tag)
-        for message in _messages_of(state)
-    )
+    """本轮是否已经注入过这种事实。
+
+    只看**最后一条 HumanMessage 之后**的消息：state 跨轮保留，扫全部历史会让会话
+    首轮注入的日期和库存预热一直生效——0:10 继续问「本月采购了多少」，模型仍被
+    告知今天是昨天；三天后的回答还在用首轮抓到的低库存数字。
+    """
+    for message in reversed(_messages_of(state)):
+        if isinstance(message, HumanMessage):
+            return False
+        if (
+            isinstance(message, SystemMessage)
+            and isinstance(message.content, str)
+            and message.content.startswith(tag)
+        ):
+            return True
+    return False
