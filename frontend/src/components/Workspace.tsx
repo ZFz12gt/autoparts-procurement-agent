@@ -23,6 +23,9 @@ import {
 export default function Workspace() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  // 自增的重挂载计数器：新会话第一轮之后 currentId 依然是 null，
+  // 只靠 key={currentId ?? "new"} 点「新对话」时 key 和 props 都没变，组件不会重挂载
+  const [epoch, setEpoch] = useState(0);
   const [messages, setMessages] = useState<SessionMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,6 +67,7 @@ export default function Workspace() {
   function startNew() {
     setCurrentId(null);
     setMessages([]);
+    setEpoch((current) => current + 1);
   }
 
   return (
@@ -78,8 +82,9 @@ export default function Workspace() {
         onRefresh={() => void refresh()}
       />
       <ChatPanel
-        // 切换会话 = 换一个组件实例：上一轮的阶段、审批卡、草稿气泡都不跟过去
-        key={currentId ?? "new"}
+        // 切换会话（或开新对话）= 换一个组件实例：上一轮的阶段、审批卡、草稿气泡都不跟过去。
+        // epoch 在 startNew 时自增，否则「新对话」时 key 不变，旧消息会留在界面上
+        key={`${epoch}:${currentId ?? "new"}`}
         initialSessionId={currentId}
         initialMessages={messages}
         onTurnEnd={() => void refresh()}
