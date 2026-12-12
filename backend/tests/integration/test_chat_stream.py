@@ -14,18 +14,20 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 import httpx
 import pytest
 from fastmcp import FastMCP
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatResult
 
 from autoparts.agent.harness.config import DEFAULT_CONFIG
 from autoparts.agent.harness.review_gate import ReviewGate
 from autoparts.api.app import create_app
 from autoparts.api.session import InMemoryConversationStore
+from autoparts.sessions import Session
 from autoparts.shared.errors import BusinessError
 from fakes import ScriptedChatModel
 
@@ -361,6 +363,39 @@ async def test_degraded_app_still_answers_without_tools(
 
 def _text(message: BaseMessage) -> str:
     return message.content if isinstance(message.content, str) else str(message.content)
+
+
+class RebuildingStore(InMemoryConversationStore):
+    """读历史时重建消息对象（不带 id），与 Mongo 的读取路径一致。"""
+
+    async def aget(self, session_id: str) -> Session | None:
+        session = await super().aget(session_id)
+        if session is None:
+            return None
+        rebuilt = [
+            AIMessage(content=_text(item))
+            if isinstance(item, AIMessage)
+            else HumanMessage(content=_text(item))
+            for item in session.messages
+        ]
+        return replace(session, messages=rebuilt)
+
+
+async def test_repeated_turns_do_not_duplicate_history(mcp_server: FastMCP) -> None:
+    """每轮都把整份历史当新消息喂给图，会让 state 按轮数平方增长（第 N 轮约 N² 条）。"""
+    model = talking_model()
+    store = RebuildingStore()
+    session_id: str | None = None
+    async with chat_client(mcp_server, model, store=store) as client:
+        for _ in range(3):
+            payload = {"message": "查低库存", "session_id": session_id}
+            async with client.stream("POST", "/api/chat", json=payload) as response:
+                events = await read_events(response)
+            assert not any(name == "error" for name in names(events))
+            session_id = events[0][1]["sessionId"]
+
+    asked = [_text(message) for message in model.calls[-1]]
+    assert asked.count("查低库存") == 3
 
 
 async def test_order_info_frame_then_resume(mcp_server: FastMCP) -> None:

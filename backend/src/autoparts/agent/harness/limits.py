@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
 from ...shared.envelope import ToolResult, serialize
@@ -95,6 +95,9 @@ class CallLimitMiddleware(AgentMiddleware):
     而是把计数写进消息条数：模型调用次数 ≈ 本轮新增的 AI 消息数，工具调用次数 ≈
     tool_call 条数。慢一点，但没有并发 bug。
 
+    只数**最后一条 HumanMessage 之后**的消息：state 跨轮持久化，数全部消息等于把
+    整个会话的累计当成单轮预算，聊到 10 轮左右就会永久报「超限」，刷新也回不来。
+
     两道上限管的是不同的事：工具上限防「同一个工具反复调」，模型上限防「想不清楚
     但一直想」——后者在推理模型上尤其常见，一次回合烧掉几十万 token 也只有它拦得住。
     """
@@ -144,14 +147,21 @@ class CallLimitMiddleware(AgentMiddleware):
         return handler(request)
 
 
+def _turn_messages(state: Any) -> Sequence[Any]:
+    """只取最后一条 HumanMessage 之后的消息，即本轮已经发生的模型/工具动作。"""
+    messages = list((state or {}).get("messages") or [])
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return messages[index + 1 :]
+    return messages
+
+
 def _model_calls_so_far(state: Any) -> int:
-    messages = (state or {}).get("messages") or []
-    return sum(1 for message in messages if isinstance(message, AIMessage))
+    return sum(1 for message in _turn_messages(state) if isinstance(message, AIMessage))
 
 
 def _tool_calls_so_far(state: Any) -> int:
-    messages = (state or {}).get("messages") or []
-    return sum(len(getattr(message, "tool_calls", []) or []) for message in messages)
+    return sum(len(getattr(message, "tool_calls", []) or []) for message in _turn_messages(state))
 
 
 def _limit_message(tool_call: Any, reason: str) -> ToolMessage:

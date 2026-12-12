@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from autoparts.agent.harness.limits import (
     CallLimitMiddleware,
@@ -143,3 +143,31 @@ async def test_async_model_call_limit_path_too() -> None:
 
     with pytest.raises(BusinessError):
         await middleware.abefore_model(state_with(ai=1), None)
+
+
+def test_previous_turns_do_not_eat_the_budget() -> None:
+    """state 跨轮持久化；数全部消息等于把整个会话的累计当成单轮预算。"""
+    messages: list[Any] = []
+    for _ in range(30):
+        messages.extend(
+            [HumanMessage(content="旧问题"), AIMessage(content="旧回答")]
+        )
+    messages.append(HumanMessage(content="这一轮"))
+
+    CallLimitMiddleware(CallLimits(model_calls=2)).before_model({"messages": messages}, None)
+
+
+def test_previous_tool_calls_do_not_eat_the_budget() -> None:
+    history: list[Any] = [
+        SimpleNamespace(tool_calls=[{"id": str(index), "name": "x", "args": {}}])
+        for index in range(30)
+    ]
+    history.append(HumanMessage(content="这一轮"))
+    request = cast(
+        Any, SimpleNamespace(tool_call={"id": "new", "name": "x"}, state={"messages": history})
+    )
+
+    def handler(_request: Any) -> str:
+        return "ok"
+
+    assert CallLimitMiddleware(CallLimits(tool_calls=2)).wrap_tool_call(request, handler) == "ok"

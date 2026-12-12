@@ -29,8 +29,9 @@ from typing import Any, Literal
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
@@ -324,7 +325,14 @@ async def _turn_locked(
         message, context.harness, context.classifier, context=_route_context(history)
     )
     standard = (rubric or "").strip() or None
-    messages: list[Any] = [*history, HumanMessage(message)]
+    # 历史只用于路由与本轮上下文，不能再叠加到已有 checkpoint 上：存储里重建出来的
+    # 消息没有 id，add_messages 无法去重，每轮会把整份历史再追加一遍（第 N 轮约 N² 条）。
+    # 先清空再整份写入，state 才是「历史 + 本轮」。
+    messages: list[Any] = [
+        RemoveMessage(id=REMOVE_ALL_MESSAGES),
+        *history,
+        HumanMessage(message),
+    ]
     turn = TurnState()
     trace = TraceRecorder(session_id=session_id, question=message)
     trace.routed(
