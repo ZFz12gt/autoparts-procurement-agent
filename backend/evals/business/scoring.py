@@ -40,6 +40,14 @@ class CaseResult:
         return self.error is None and self.tool_ok and self.terms_ok
 
 
+def _matched_expectation(case: EvalCase, tools: list[str]) -> tuple[str, ...] | None:
+    """主期望与等价组里，第一组全部命中的。都不中返回 None。"""
+    for group in (case.expect_tools, *case.alt_tools):
+        if all(name in tools for name in group):
+            return group
+    return None
+
+
 def score(
     case: EvalCase,
     *,
@@ -50,7 +58,8 @@ def score(
     interrupted: bool = False,
 ) -> CaseResult:
     """判定一条案例。缺失项都要列出来——报告里要能看出「差在哪一格」。"""
-    missing_tools = [name for name in case.expect_tools if name not in tools]
+    matched = _matched_expectation(case, tools)
+    missing_tools = [] if matched else list(case.expect_tools)
     missing_terms = [term for term in case.must_mention if term not in answer]
     return CaseResult(
         case_id=case.id,
@@ -60,7 +69,8 @@ def score(
         duration_ms=duration_ms,
         error=error,
         interrupted=interrupted,
-        expected=list(case.expect_tools),
+        # 走等价组命中时，精确率按那一组算：否则「换了同样对的工具」会被扣成多余调用
+        expected=list(matched or case.expect_tools),
         missing_tools=missing_tools,
         missing_terms=missing_terms,
     )

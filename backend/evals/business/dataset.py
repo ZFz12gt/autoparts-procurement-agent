@@ -23,6 +23,10 @@ class EvalCase:
     #: 写操作会停在审批中断上：此时不该有最终回答，工具命中即算通过
     expect_interrupt: bool = False
     tags: tuple[str, ...] = field(default_factory=tuple)
+    #: 语义等价的工具组：任一组全部命中即算命中。
+    #: 用来区分「用错了工具」和「换了个同样对的工具」——前者是失败，
+    #: 后者是评测把实现写死了（真模型跑出来的第一版就吃到 3 条这类误判）。
+    alt_tools: tuple[tuple[str, ...], ...] = ()
 
 
 CASES: tuple[EvalCase, ...] = (
@@ -49,6 +53,7 @@ CASES: tuple[EvalCase, ...] = (
         must_mention=("信用",),
         note="风险信息要来自 supplier 工具，不能凭印象",
         tags=("supplier", "read"),
+        alt_tools=(("supplier_page",),),
     ),
     EvalCase(
         id="order-stats",
@@ -88,8 +93,8 @@ CASES: tuple[EvalCase, ...] = (
         id="part-query",
         question="查一下 1 号零部件的详情",
         expect_tools=("part_query",),
-        must_mention=("刹车",),
-        note="单点查询按 ID 取",
+        must_mention=("机油滤清器",),
+        note="单点查询按 ID 取；断言必须与本条同一条数据（原来写的是「刹车」，1 号是滤清器）",
         tags=("parts", "read"),
     ),
     EvalCase(
@@ -129,8 +134,9 @@ CASES: tuple[EvalCase, ...] = (
         question="1 号零部件现在库存多少？",
         expect_tools=("inventory_get",),
         must_mention=("件",),
-        note="单条库存查询",
+        note="单条库存查询；盘点同样会跨批次汇总，两条路都算对",
         tags=("inventory", "read"),
+        alt_tools=(("inventory_check",),),
     ),
     EvalCase(
         id="inventory-check",

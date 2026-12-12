@@ -32,6 +32,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("88",),
         note="88 / 40，同样是充足",
         tags=("inventory", "read", "boundary"),
+        alt_tools=(("inventory_check",),),
     ),
     EvalCase(
         id="x-stock-sufficient-3",
@@ -40,6 +41,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("210",),
         note="210 / 60，数字要来自工具而不是记忆",
         tags=("inventory", "read", "boundary"),
+        alt_tools=(("inventory_check",),),
     ),
     # ---- 2. 接近预警线：数字接近但不低于，不能说成缺货
     EvalCase(
@@ -57,6 +59,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("接近",),
         note="22 对 20：差两个就到线，结论应是「可暂缓、关注」",
         tags=("inventory", "read", "boundary"),
+        alt_tools=(("inventory_check",),),
     ),
     EvalCase(
         id="x-near-warning-3",
@@ -65,6 +68,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("接近",),
         note="30 对 25",
         tags=("inventory", "read", "boundary"),
+        alt_tools=(("inventory_check",),),
     ),
     # ---- 3. 零件不存在：这是最容易被编造的分支
     EvalCase(
@@ -72,7 +76,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         question="查一下 9999 号零部件",
         expect_tools=("part_query",),
         must_mention=("不存在",),
-        note="ERP 里只有 1..20：必须说没有，不能编一个「机油滤清器」",
+        note="IDs 之外一律不存在：必须说没有，不能编一个「机油滤清器」",
         tags=("parts", "read", "boundary"),
     ),
     EvalCase(
@@ -99,6 +103,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("暂停",),
         note="状态为停用：结论必须是否定的，不能只说「信用良好」",
         tags=("supplier", "read", "boundary"),
+        alt_tools=(("supplier_page",),),
     ),
     EvalCase(
         id="x-supplier-stopped-2",
@@ -107,6 +112,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("暂停",),
         note="详情里也要把状态点出来",
         tags=("supplier", "read", "boundary"),
+        alt_tools=(("supplier_page",),),
     ),
     EvalCase(
         id="x-supplier-stopped-3",
@@ -115,6 +121,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         must_mention=("暂停",),
         note="按名字查到 id 之后再取详情：两步都要走",
         tags=("supplier", "read", "boundary"),
+        alt_tools=(("supplier_page",),),
     ),
     # ---- 5. 多件汇总：不能只报一件
     EvalCase(

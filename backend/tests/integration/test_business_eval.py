@@ -50,6 +50,28 @@ def test_score_reports_what_is_missing() -> None:
     assert result.missing_terms == ["3"]
 
 
+def test_alt_tools_accept_equivalent_choices() -> None:
+    """换个同样对的工具不算失败，但没命中任何一组依然算缺。
+
+    真模型第一版跑出来 18 条里 3 条栽在这：答对了，只是选了 inventory_check
+    而不是 inventory_get。把这类误判当成失败，评测就会逼着人去调模型而不是调产品。
+    """
+    case = EvalCase(
+        id="i",
+        question="q",
+        expect_tools=("inventory_get",),
+        alt_tools=(("inventory_check",),),
+    )
+
+    alternative = score(case, tools=["inventory_check"], answer="", duration_ms=1)
+    missing = score(case, tools=["order_create"], answer="", duration_ms=1)
+
+    assert alternative.passed is True
+    assert alternative.expected == ["inventory_check"]  # 精确率按命中的那一组算
+    assert missing.passed is False
+    assert missing.missing_tools == ["inventory_get"]
+
+
 def test_interrupted_case_only_checks_tools() -> None:
     """写操作停在中途等审批时没有回答，此时关键词检查无从谈起。"""
     case = EvalCase(

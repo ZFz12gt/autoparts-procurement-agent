@@ -14,11 +14,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import httpx
@@ -98,11 +99,111 @@ def _final_text(messages: Sequence[object]) -> str:
     return ""
 
 
+def _called_tools(messages: Sequence[object]) -> list[str]:
+    """从图状态里提取被调过的工具名。
+
+    真模型没有 ``model.called_tools``（那是脚本化模型的假账），但每条 AIMessage 都带着
+    ``tool_calls``，所以从历史里读比在中间件里挂回调更可靠——不与实现细节耦合。
+    """
+    names: list[str] = []
+    for message in messages:
+        for call in getattr(message, "tool_calls", None) or ():
+            name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
+            if name:
+                names.append(str(name))
+    return names
+
+
+def _live_model() -> object:
+    """主循环用真模型。``EVAL_MODEL`` 可换模型名，其余参数仍取 TOOL_PROFILE。"""
+    from autoparts.agent.config import TOOL_PROFILE
+    from autoparts.agent.llm import build_chat_model
+
+    name = os.environ.get("EVAL_MODEL", "").strip() or TOOL_PROFILE.model
+    return build_chat_model(replace(TOOL_PROFILE, model=name))
+
+
+async def run_live(
+    cases: Sequence[EvalCase] = CASES, *, timeout_seconds: float = 180.0
+) -> tuple[list[CaseResult], dict[str, int]]:
+    """真模型跑一遍。与 ``run()`` 共用同一套打分器，只把模型换掉。
+
+    提示词用仓库里的 ``prompts/main.md``（不是 dry-run 那句占位），否则测到的不是产品；
+    不包含 HTTP 层的评审重做与 SSE，那一层另由 ``evals.observability.drive_cases`` 量。
+
+    返回值第二项是真模型报的 token 用量——成本要靠它算，不能拍脑袋估。
+    """
+    from langchain_core.messages import HumanMessage
+
+    from autoparts.agent.harness.config import load_harness_config
+    from autoparts.agent.harness.middlewares import build_middlewares
+    from autoparts.agent.mcp_tools import open_tools_or_empty
+    from autoparts.agent.runtime import build_agent
+
+    model = _live_model()
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    transport = httpx.ASGITransport(app=create_mock_erp())
+    async with httpx.AsyncClient(transport=transport, base_url="http://mock.erp") as erp:
+        server = create_server(build_dependencies(ErpClient("http://mock.erp", client=erp)))
+        async with AsyncExitStack() as stack:
+            tools = await open_tools_or_empty(stack, server)
+            results: list[CaseResult] = []
+            for case in cases:
+                runtime = build_agent(
+                    tools,
+                    model=model,  # type: ignore[arg-type]
+                    middlewares=build_middlewares(load_harness_config()),
+                )
+                started = time.perf_counter()
+                called: list[str] = []
+                try:
+                    state = await asyncio.wait_for(
+                        runtime.graph.ainvoke({"messages": [HumanMessage(case.question)]}),
+                        timeout=timeout_seconds,
+                    )
+                    messages = list(state["messages"])
+                    called = _called_tools(messages)
+                    answer = _final_text(messages)
+                    error = None
+                    interrupted = bool(state.get("__interrupt__"))
+                    for message in messages:
+                        meta = getattr(message, "usage_metadata", None) or {}
+                        usage["input_tokens"] += int(meta.get("input_tokens") or 0)
+                        usage["output_tokens"] += int(meta.get("output_tokens") or 0)
+                except TimeoutError:
+                    answer, error, interrupted = "", f"超时 {timeout_seconds:.0f}s", False
+                except Exception as exc:  # 评测是边界：一条案例崩了不能中断整轮
+                    answer, error, interrupted = "", f"{type(exc).__name__}: {exc}", False
+                elapsed = int((time.perf_counter() - started) * 1000)
+                results.append(
+                    score(
+                        case,
+                        tools=called,
+                        answer=answer,
+                        duration_ms=elapsed,
+                        error=error,
+                        interrupted=interrupted,
+                    )
+                )
+                print(
+                    f"{'PASS' if results[-1].passed else 'FAIL'} {case.id} "
+                    f"({elapsed} ms, 工具 {len(called)} 次)",
+                    flush=True,
+                )
+            print(
+                f"\n实测用量：input {usage['input_tokens']} / "
+                f"output {usage['output_tokens']} tokens，{len(cases)} 条",
+                flush=True,
+            )
+            return results, usage
+
+
 def save(
     results: Sequence[CaseResult],
     *,
     mode: str,
     cases: Sequence[EvalCase] = CASES,
+    usage: dict[str, int] | None = None,
 ) -> Path:
     """把一次运行落盘成**一个目录**，而不是一个 json。
 
@@ -132,6 +233,9 @@ def save(
         "passed": metrics.passed,
         "pass_rate": metrics.pass_rate,
     }
+    if usage:
+        # 真模型跑出来的用量：成本与耗时都靠它算，不写进去就只能事后拍脑袋
+        manifest["usage"] = dict(usage)
     _write_json(target / "dataset.json", [asdict(case) for case in cases])
     _write_json(target / "manifest.json", manifest)
     _write_json(target / "summary.json", asdict(metrics))
@@ -150,6 +254,10 @@ def _write_json(path: Path, payload: object) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # Windows 中文控制台默认 GBK，报告里的 ✅/❌ 会直接 UnicodeEncodeError
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="跑业务评测集")
     parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
     parser.add_argument("--save", action="store_true", help="把结果写到 results/")
@@ -158,14 +266,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    usage: dict[str, int] | None = None
     if args.mode == "live":
-        print("live 模式需要真模型，请配置 DEEPSEEK_API_KEY 后自行接入 run_live()")
-        return 2
-
-    results = asyncio.run(run(cases_for(args.extended)))
+        results, usage = asyncio.run(run_live(cases_for(args.extended)))
+    else:
+        results = asyncio.run(run(cases_for(args.extended)))
     print(render(results, mode=args.mode))
     if args.save:
-        target = save(results, mode=args.mode, cases=cases_for(args.extended))
+        target = save(
+            results, mode=args.mode, cases=cases_for(args.extended), usage=usage
+        )
         print(f"\n结果已写入 {target}")
     return 0 if all(item.passed for item in results) else 1
 
