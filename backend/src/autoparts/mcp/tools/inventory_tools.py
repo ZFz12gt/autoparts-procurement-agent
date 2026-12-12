@@ -22,7 +22,7 @@ from ...domain.inventory import Inventory
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
 from ..deps import Dependencies
-from .base import page_of, page_size_hint, param_id, param_int
+from .base import as_param, page_of, page_size_hint, param_id, param_int
 from .views import inventory_view, page_view, stock_summary
 
 __all__ = ["register_inventory_tools"]
@@ -45,6 +45,23 @@ def _stocktake_view(rows: tuple[Inventory, ...]) -> dict[str, Any]:
         "totalShortage": sum(int(view["shortage"]) for view in parts),
         "belowSafe": sum(1 for view in parts if view["belowSafe"]),
     }
+
+
+async def _precheck_move(
+    deps: Dependencies, inventory_id: int, delta: int, *, inbound: bool
+) -> None:
+    """写之前用领域规则预检；记录不存在时交给 ERP 返回 404。
+
+    跨用户并发时查与写之间仍有窗口，真 ERP 的数量校验是最后一道。
+    """
+    current = await deps.inventory.get(inventory_id)
+    if current is None:
+        return
+    with as_param("入库参数不合法" if inbound else "出库参数不合法"):
+        if inbound:
+            current.with_inbound(delta)
+        else:
+            current.with_outbound(delta)
 
 
 def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
@@ -145,6 +162,7 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
         """
         inventory_id = param_id("id", id)
         delta = param_int("入库数量", quantity, minimum=1)
+        await _precheck_move(deps, inventory_id, delta, inbound=True)
         updated = await deps.inventory.inbound(inventory_id, delta)
         return ToolResult.success(inventory_view(updated))
 
@@ -162,5 +180,6 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
         """
         inventory_id = param_id("id", id)
         delta = param_int("出库数量", quantity, minimum=1)
+        await _precheck_move(deps, inventory_id, delta, inbound=False)
         updated = await deps.inventory.outbound(inventory_id, delta)
         return ToolResult.success(inventory_view(updated))
