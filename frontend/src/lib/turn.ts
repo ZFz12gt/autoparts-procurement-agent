@@ -27,7 +27,9 @@ export type TurnItem =
       status: ToolStatus;
       /** ``tool_end`` 的预览（600 字符）：只用于显示。 */
       preview: string;
-      /** ``tool_result`` 的正文（2000 字符）：表单/图表从这里解析。 */
+      /** ``tool_args`` 下发的参数（紧凑 JSON）：摘要行靠它说清「拿什么调的」。 */
+      args?: string;
+      /** ``tool_result`` 的正文（与模型侧额度对齐，8000 字符）：表单/图表从这里解析。 */
       result?: string;
       /** 后端说已经截断：内容不再完整，不能再当 JSON 解析。 */
       truncated?: boolean;
@@ -210,9 +212,25 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
         ...state,
         items: [
           ...state.items,
-          { kind: "tool", id: nextId("tool"), name: event.name, status: "running", preview: "" },
+          {
+            kind: "tool",
+            id: nextId("tool"),
+            name: event.name,
+            status: "running",
+            preview: "",
+            args: compact(event.args),
+          },
         ],
       };
+
+    case "tool_args": {
+      // 参数迟于 tool_start 到达，也可能分几次到：每次整份覆盖，摘要行跟着变
+      const items = [...state.items];
+      const index = lastRunningTool(items, event.name);
+      if (index < 0) return state;
+      items[index] = { ...(items[index] as ToolItem), args: compact(event.args) };
+      return { ...state, items };
+    }
 
     case "tool_result": {
       // 正文先到、tool_end 后到：先存在卡片上，等 tool_end 落地时一起用
@@ -383,6 +401,23 @@ function lastRunningTool(items: TurnItem[], name: string): number {
     if (item?.kind === "tool" && item.name === name && item.status === "running") return index;
   }
   return -1;
+}
+
+/**
+ * 参数拍成一维字符串（紧凑 JSON）。
+ *
+ * ``tool_start`` 来时参数往往还是空对象（模型还在攒），所以长度 <= 2 的
+ * ``{}`` / 双引号空串当「没拿到」——留着只会让摘要行显示一个没意义的括号。
+ */
+function compact(args: unknown): string | undefined {
+  if (args === null || args === undefined) return undefined;
+  try {
+    const json = JSON.stringify(args);
+    if (!json || json.length <= 2) return undefined;
+    return json;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

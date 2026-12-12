@@ -47,6 +47,8 @@ export type ChatEvent =
   | { type: "start"; sessionId: string }
   | { type: "token"; text: string; source?: string }
   | { type: "tool_start"; name: string; args: unknown }
+  // 参数是流式累积出来的：tool_start 里往往是空对象，完整值靠这帧补
+  | { type: "tool_args"; name: string; args: unknown }
   | {
       type: "tool_result";
       name: string;
@@ -146,6 +148,8 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
       return { type: "token", text: str(data.text), source: str(data.source, "main") };
     case "tool_start":
       return { type: "tool_start", name: str(data.name), args: data.arguments };
+    case "tool_args":
+      return { type: "tool_args", name: str(data.name), args: data.args };
     case "tool_result":
       // 工具正文比 preview 宽得多：表单/图表 JSON 要从这里读，截断的预览解析不了
       return {

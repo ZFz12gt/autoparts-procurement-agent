@@ -247,15 +247,33 @@ function Item({ item }: { item: TurnItem }) {
 
 function ToolCard({ item }: { item: Extract<TurnItem, { kind: "tool" }> }) {
   const label = item.status === "running" ? "调用中" : item.status === "ok" ? "成功" : "失败";
+  const brief = briefOf(item.args);
   return (
     <details className={`tool ${item.status}`}>
       <summary>
+        <span className={`dot ${item.status}`} aria-hidden />
         <span className="tool-name">{item.name}</span>
+        {/* 摘要行就说清「拿什么调的」：不然一排工具名等于没显示 */}
+        {brief ? <span className="tool-brief">{brief}</span> : null}
         <span className="tool-status">{label}</span>
       </summary>
+      {item.args ? (
+        <>
+          <div className="tool-section">参数</div>
+          <pre>{pretty(item.args)}</pre>
+        </>
+      ) : null}
+      <div className="tool-section">返回</div>
       <pre>{pretty(item.preview)}</pre>
     </details>
   );
+}
+
+/** 摘要里的参数：长的截断，密钥类字段不展示（后端已脱敏，这里只防手滑）。 */
+function briefOf(args?: string): string {
+  if (!args) return "";
+  const text = args.length > 120 ? `${args.slice(0, 120)}…` : args;
+  return text.replace(/"content":"[^"]{40,}"/g, '"content":"…"');
 }
 
 /** 工具返回是紧凑 JSON（后端为省 token 压成一行）：展示时缩进一下更好读。 */

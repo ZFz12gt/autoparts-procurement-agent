@@ -296,7 +296,7 @@ body {
 /* ---------- 工具卡片 ---------- */
 .tool {
   align-self: flex-start;
-  max-width: 82%;
+  max-width: min(100%, 760px);
   border: 1px solid var(--border);
   border-radius: 10px;
   background: #12151c;
@@ -317,13 +317,71 @@ body {
   display: none;
 }
 
+/* 状态点：一排工具卡片扫一眼就能看出哪一步砸了 */
+.tool .dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.tool.running .dot {
+  background: #fbbf24;
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+
+.tool.ok .dot {
+  background: #34d399;
+}
+
+.tool.failed .dot {
+  background: var(--danger);
+}
+
+@keyframes dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
 .tool-name {
   font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
   color: #cbd5e1;
+  flex: none;
+}
+
+/* 参数摘要：工具名之后一行说清「拿什么调的」，长了就省略 */
+.tool-brief {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
 }
 
 .tool-status {
+  flex: none;
   color: var(--muted);
+}
+
+/* 展开后的分区标题：参数与返回不在同一块里搅成一堆 */
+.tool-section {
+  padding: 8px 12px 0;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tool-section + pre {
+  border-top: none;
 }
 
 .tool.running .tool-status {
