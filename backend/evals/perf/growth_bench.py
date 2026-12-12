@@ -109,7 +109,9 @@ def install_model() -> None:
     llm_factory.build_chat_model = build
 
 
-async def _turn(client: httpx.AsyncClient, payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+async def _turn(
+    client: httpx.AsyncClient, payload: dict[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     async with client.stream("POST", "/api/chat", json=payload, timeout=300) as response:
         name: str | None = None
@@ -192,12 +194,16 @@ async def run(args: argparse.Namespace) -> None:
                 input_tokens = sum(item["input_tokens"] for item in calls)
                 output_tokens = sum(item["output_tokens"] for item in calls)
                 heaviest = max(calls, key=lambda item: item["messages"], default={})
+                tool_calls = sum(
+                    len(getattr(item, "tool_calls", []) or []) for item in messages
+                )
+                repeats = sum(1 for item in messages if question in _text(item))
                 row = {
                     "turn": turn,
                     "state_messages": len(messages),
                     "state_ai": sum(1 for item in messages if type(item).__name__ == "AIMessage"),
-                    "state_tool_calls": sum(len(getattr(item, "tool_calls", []) or []) for item in messages),
-                    "state_question_copies": sum(1 for item in messages if question in _text(item)),
+                    "state_tool_calls": tool_calls,
+                    "state_question_copies": repeats,
                     "store_messages": len(stored),
                     "store_bytes": len(_dumps(document)),
                     "state_bytes": state_bytes,
@@ -248,25 +254,43 @@ def _print_row(row: dict[str, Any], cumulative: dict[str, int]) -> None:
     print(
         f"{row['turn']:>3} | state {row['state_messages']:>4} (AI {row['state_ai']:>3}, "
         f"重复提问 {row['state_question_copies']:>2}) | store {row['store_messages']:>3} | "
-        f"prompt {row['prompt_messages']:>3} 条/{row['prompt_chars']:>6} 字 | c {row['model_calls']} 次 | "
+        f"prompt {row['prompt_messages']:>3} 条/{row['prompt_chars']:>6} 字 | "
+        f"c {row['model_calls']} 次 | "
         f"in {row['input_tokens']:>6} tok | ckpt {row['checkpoint_bytes'] / 1024:>7.1f} KB | "
         f"{row['seconds']:>6.2f}s {error}",
         flush=True,
     )
 
 
-def _summary(rows: list[dict[str, Any]], cumulative: dict[str, int], dead_at: int, out: Path) -> None:
+def _summary(
+    rows: list[dict[str, Any]], cumulative: dict[str, int], dead_at: int, out: Path
+) -> None:
     if not rows:
         return
-    last = rows[-1]
+    first, tail = rows[0], rows[-1]
     print("\n== 汇总 ==")
     print(f"轮数: {len(rows)}  会话报废轮次: {dead_at or '未报废'}")
-    print(f"state 消息: 第1轮 {rows[0]['state_messages']} → 第{last['turn']}轮 {last['state_messages']}")
-    print(f"单轮 model prompt: 第1轮 {rows[0]['prompt_messages']} 条 / {rows[0]['prompt_chars']} 字 → 第{last['turn']}轮 {last['prompt_messages']} 条 / {last['prompt_chars']} 字")
-    print(f"单轮 input_tokens: 第1轮 {rows[0]['input_tokens']} → 第{last['turn']}轮 {last['input_tokens']}")
-    print(f"累计 input_tokens {cumulative['input_tokens']} / output_tokens {cumulative['output_tokens']}")
-    print(f"state 字节: {last['state_bytes'] / 1024:.1f} KB   checkpoint 累计落库 {cumulative['checkpoint_bytes'] / 1024:.1f} KB")
-    print(f"store 文档 {last['store_messages']} 条 / {last['store_bytes']} 字节")
+    print(
+        f"state 消息: 第1轮 {first['state_messages']} "
+        f"→ 第{tail['turn']}轮 {tail['state_messages']}"
+    )
+    print(
+        f"单轮 model prompt: 第1轮 {first['prompt_messages']} 条 / {first['prompt_chars']} 字 "
+        f"→ 第{tail['turn']}轮 {tail['prompt_messages']} 条 / {tail['prompt_chars']} 字"
+    )
+    print(
+        f"单轮 input_tokens: 第1轮 {first['input_tokens']} "
+        f"→ 第{tail['turn']}轮 {tail['input_tokens']}"
+    )
+    print(
+        f"累计 input_tokens {cumulative['input_tokens']} / "
+        f"output_tokens {cumulative['output_tokens']}"
+    )
+    print(
+        f"state 字节: {tail['state_bytes'] / 1024:.1f} KB   "
+        f"checkpoint 累计落库 {cumulative['checkpoint_bytes'] / 1024:.1f} KB"
+    )
+    print(f"store 文档 {tail['store_messages']} 条 / {tail['store_bytes']} 字节")
     print(f"CSV: {out}")
 
 
