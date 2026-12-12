@@ -60,9 +60,15 @@ MAX_CODE = 4000
 #: 输出上限：超出部分截断，并明确告诉模型「后面还有」。
 MAX_OUTPUT = 2000
 
-#: 允许的文件操作：只认 ``/work``（跨轮工作区）下的字面量路径。
+#: 允许的文件操作：只认三个固定目录下的**字面量路径**。
+#: - ``/work`` 跨轮工作区；- ``/output`` 交给用户的产物（挂载回宿主）；- ``/tmp`` 一次性草稿。
 #: 写死字面量是为了让检查可以在**不看运行时**的情况下判断——变量拼出来的路径就拒。
-_WORK_OPEN = re.compile(r"""open\(\s*(['"])(/work/[^'"]*)\1""")
+_ALLOWED_OPEN = re.compile(r"""open\(\s*(['"])(/(?:work|output|tmp)/[^'"]*)\1""")
+
+#: 允许的「跑工作区里的脚本」写法：文档和报错提示都教这一句，那就得真放行。
+_ALLOWED_EXEC = re.compile(
+    r"""exec\(\s*open\(\s*(['"])(/(?:work|output|tmp)/[^'"]*)\1\s*\)\s*\.read\(\s*\)\s*\)"""
+)
 
 #: 静态检查。写成 (正则, 人话原因) —— 报错要能让模型知道怎么改。
 FORBIDDEN_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -127,13 +133,15 @@ def check_code(code: str) -> str:
             f"代码太长（{len(cleaned)} 字符）",
             hint=f"压到 {MAX_CODE} 字符以内；只做这次计算需要的事",
         )
-    # 先把合法的 /work 读写摘掉，再看剩下的有没有碰文件：不摘的话下面那条 open 规则
-    # 会把「按提示写工作区」也拦下来，模型会以为工作区不可用。
+    # 先把合法的文件读写摘掉，再看剩下的有没有碰文件：不摘的话下面那条 open 规则
+    # 会把「按提示写工作区/产物」也拦下来，模型会以为这些目录不可用。
+    # 先摘 exec(open(...).read())（它含一个 open），再摘普通 open。
     # 占位符不能含 "open(" 也不能是 dunder（那两条规则会误伤它自己）
-    rest = _WORK_OPEN.sub("_work_read_()", cleaned)
+    rest = _ALLOWED_EXEC.sub("_run_file_()", cleaned)
+    rest = _ALLOWED_OPEN.sub("_file_io_()", rest)
     if "open(" in rest:
         raise ParamError(
-            "只能打开 /work 下的文件",
+            "只能打开 /work、/output、/tmp 下的字面量路径",
             hint="需要跨轮保留的文件放 /work（如 open('/work/step.py')），"
             "一次性草稿放 /tmp，要交给用户的产物写 /output",
         )

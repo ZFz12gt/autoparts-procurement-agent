@@ -468,19 +468,42 @@ def test_check_code_allows_reading_and_writing_work() -> None:
     assert check_code(code) == code  # 执行的是原代码，不是检查用的占位符
 
 
+def test_check_code_allows_the_outputs_and_scratch_directories() -> None:
+    """工具说明就教模型写 /output、把草稿放 /tmp：检查器只能放行，不能自相矛盾。"""
+    code = (
+        "open('/output/result.csv','w').write('a,b')\n"
+        "open('/tmp/scratch.txt','w').write('x')\n"
+        "print(open('/tmp/scratch.txt').read())"
+    )
+
+    assert check_code(code) == code
+
+
+def test_check_code_allows_running_a_workspace_script() -> None:
+    """「写脚本 → 跑 → 改」这个循环全靠这一句，禁掉等于告诉模型换个办法。"""
+    code = "exec(open('/work/steps/step1.py').read())"
+
+    assert check_code(code) == code
+
+
+def test_check_code_still_refuses_dynamic_exec() -> None:
+    with pytest.raises(ParamError, match=r"不能动态执行代码"):
+        check_code("exec('print(1)')")
+
+
 def test_check_code_still_refuses_other_files() -> None:
-    with pytest.raises(ParamError, match=r"只能打开 /work"):
+    with pytest.raises(ParamError, match=r"只能打开 /work、/output、/tmp"):
         check_code("open('/etc/passwd').read()")
 
 
 def test_check_code_refuses_a_computed_path() -> None:
     """路径是变量拼的就拒：静态检查看不见运行时，宁可让模型写死字面量。"""
-    with pytest.raises(ParamError, match=r"只能打开 /work"):
+    with pytest.raises(ParamError, match=r"只能打开 /work、/output、/tmp"):
         check_code("p = '/work/a.txt'\nopen(p).read()")
 
 
 def test_check_code_refuses_a_lookalike_directory() -> None:
-    with pytest.raises(ParamError, match=r"只能打开 /work"):
+    with pytest.raises(ParamError, match=r"只能打开 /work、/output、/tmp"):
         check_code("open('/workspace/a.txt').read()")
 
 
