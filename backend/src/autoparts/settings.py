@@ -35,6 +35,9 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",  # 未声明的环境变量（PATH 等）不应报错
         frozen=True,  # 配置不可变：谁都不许中途改一个字段再跑
+        # 不让 pydantic-settings 对复杂字段自动 json.loads：列表在 .env 里写
+        # `a,b` 比写 `["a","b"]` 自然，统一交给下面的 before 校验器切分。
+        enable_decoding=False,
     )
 
     # ---------- 应用 ----------
@@ -199,6 +202,18 @@ class Settings(BaseSettings):
         if not value.strip():
             raise ValueError("不能为空字符串")
         return value.strip()
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        """`.env` / compose 里传进来的是一整串（`*` 或 `a,b`），先切开再校验。
+
+        不切开就得靠 pydantic-settings 的 json 解码，而 `CORS_ORIGINS=*` 会直接
+        在读取阶段抛 SettingsError——文档写的是逗号分隔，实现要跟文档一致。
+        """
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
 
     @field_validator("cors_origins")
     @classmethod

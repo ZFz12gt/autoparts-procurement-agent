@@ -111,6 +111,12 @@ sequenceDiagram
 cd backend
 uv sync --group dev
 cp .env.example .env          # 填入 DEEPSEEK_API_KEY
+uv run python tasks.py dev    # 假 ERP(8081) + MCP(9000) + API(8000)，Ctrl+C 一起停
+```
+
+三个进程手动起也行，但**顺序不能反**（`api → mcp → mock-erp` 是依赖方向）：
+
+```bash
 uv run python -m autoparts.infrastructure.mock_erp   # 终端 1：假 ERP（8081）
 uv run python -m autoparts.mcp                       # 终端 2：MCP Server（9000）
 uv run python -m autoparts.api                       # 终端 3：API（8000）

@@ -9,6 +9,7 @@
     uv run python tasks.py import-lint
     uv run python tasks.py test
     uv run python tasks.py cov
+    uv run python tasks.py dev         # 假 ERP + MCP + API 一起起，Ctrl+C 一起停
     uv run python tasks.py clean
 
 Makefile 只是对本脚本的薄封装，唯一事实来源在这里。
@@ -19,10 +20,13 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BACKEND = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND.parent
@@ -108,6 +112,99 @@ def task_clean() -> None:
     print("已清理缓存")
 
 
+# ---------------------------------------------------------------- dev（一键起后端三个进程）
+
+
+def _port_open(port: int) -> bool:
+    """端口是否已可连。不用 bind：会跟正在监听的进程抢地址。"""
+    with socket.socket() as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _wait_port(
+    name: str, port: int, process: subprocess.Popen[bytes], timeout: float = 120.0
+) -> None:
+    """等端口可连。进程先死要立刻报，否则会干等到超时还看不出原因。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise SystemExit(f"{name} 启动即退出（退出码 {process.returncode}），错误见上面的输出")
+        if _port_open(port):
+            print(f"  ✓ {name} 已监听 :{port}", flush=True)
+            return
+        time.sleep(0.3)
+    raise SystemExit(f"{name} 在 {timeout:.0f}s 内没有监听 :{port}")
+
+
+def _spawn(name: str, module: str, *extra: str) -> subprocess.Popen[bytes]:
+    cmd = [sys.executable, "-m", module, *extra]
+    print(f"\n$ {' '.join(cmd)}", flush=True)
+    return subprocess.Popen(cmd, cwd=BACKEND)
+
+
+def _stop_all(procs: list[tuple[str, subprocess.Popen[bytes]]]) -> None:
+    """先礼后兵：terminate 给 uvicorn 收尾的机会，5 秒不退就 kill。"""
+    for _, proc in reversed(procs):
+        if proc.poll() is None:
+            proc.terminate()
+    for _, proc in reversed(procs):
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def task_dev() -> None:
+    """按依赖顺序起假 ERP → MCP Server → API，Ctrl+C 一起停。
+
+    顺序不能反：api 启动时就要连 mcp，连不上会静默降级成「无工具」；
+    mcp 又要连假 ERP。所以每一步都等到端口真的可连才进下一步。
+    """
+    from autoparts.settings import get_settings  # 端口只有一处真相，不在本文件里硬编码
+
+    settings = get_settings()
+    erp = urlsplit(settings.erp_base_url)
+    erp_port = erp.port or 8081
+
+    stack: list[tuple[str, str, int, tuple[str, ...]]] = []
+    if erp.hostname in (None, "127.0.0.1", "localhost"):
+        stack.append(
+            ("假 ERP", "autoparts.infrastructure.mock_erp", erp_port, ("--port", str(erp_port)))
+        )
+    else:
+        print(f"ERP_BASE_URL 指向 {settings.erp_base_url}，不起本地假 ERP", flush=True)
+    stack.append(("MCP Server", "autoparts.mcp", settings.mcp_port, ()))
+    stack.append(("API", "autoparts.api", settings.api_port, ()))
+
+    print("启动后端（Ctrl+C 全部退出）：", flush=True)
+    procs: list[tuple[str, subprocess.Popen[bytes]]] = []
+    try:
+        for name, module, port, extra in stack:
+            if _port_open(port):
+                raise SystemExit(f"{name} 的端口 {port} 已被占用，先停掉旧进程或改 .env 里的端口")
+            proc = _spawn(name, module, *extra)
+            procs.append((name, proc))
+            _wait_port(name, port, proc)
+        print(
+            f"\n就绪：API http://127.0.0.1:{settings.api_port} · "
+            f"MCP {settings.mcp_sse_url} · 假 ERP :{erp_port}",
+            flush=True,
+        )
+        print("前端另开一个终端：cd frontend && npm run dev → http://localhost:3000\n", flush=True)
+        while True:
+            for name, proc in procs:
+                code = proc.poll()
+                if code is not None:
+                    raise SystemExit(f"{name} 退出了（退出码 {code}），整个栈一起停")
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("\n收到 Ctrl+C，正在停止…", flush=True)
+    finally:
+        _stop_all(procs)
+        print("已全部停止", flush=True)
+
+
 TASKS = {
     "install": task_install,
     "lint": task_lint,
@@ -116,6 +213,7 @@ TASKS = {
     "import-lint": task_import_lint,
     "test": task_test,
     "cov": task_cov,
+    "dev": task_dev,
     "build": task_build,
     "clean": task_clean,
 }
