@@ -45,9 +45,8 @@
 
 ## 为什么不用 deepagents 的 `interrupt_on`
 
-参考项目（ERP-AGENT）在 `create_deep_agent(interrupt_on=...)` 上声明审批，
-但 `interrupt_on` 只作用于主图。子 Agent 里同名的写工具不会被拦——这正是它
-`interrupt_coverage_gaps()` 想审计的东西。我们把审批放在中间件里、装进子图，
+在 `create_deep_agent(interrupt_on=...)` 上声明审批的方式只作用于主图，
+子 Agent 里同名的写工具不会被拦。我们把审批放在中间件里、装进子图，
 所以「谁拿到写工具，谁就有审批」，不需要依赖两份声明保持同步。
 
 ## 影响
