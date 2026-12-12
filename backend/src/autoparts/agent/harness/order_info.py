@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from langchain_core.tools import BaseTool, tool
@@ -296,21 +297,32 @@ def _ask_text(problems: list[dict[str, str]]) -> str:
 
 
 def _result(draft: dict[str, Any], generated: list[str]) -> dict[str, Any]:
-    """给模型的可提交订单。字段名与 ``order_create`` 的入参对齐，减少一次翻译。"""
+    """给模型的可提交订单。字段名与 ``order_create`` 的入参对齐，减少一次翻译。
+
+    行金额与总额都从 ``OrderDetail.amount`` 取：那里是 Decimal + 四舍五入，和真正
+    建单的金额是同一份计算。在这里另算一遍 float 会与订单差一分钱，
+    模型据此告诉用户的总额就是错的。
+    """
+    details = [
+        OrderDetail(
+            part_id=line["part_id"],
+            quantity=line["quantity"],
+            unit_price=to_money(line["unit_price"], field="明细单价"),
+        )
+        for line in draft["lines"]
+    ]
     payload: dict[str, Any] = {
         "orderNumber": draft["order_number"],
         "createBy": draft["create_by"],
         "lines": [
             {
-                "part_id": line["part_id"],
-                "quantity": line["quantity"],
-                "unit_price": float(line["unit_price"]),
+                "part_id": detail.part_id,
+                "quantity": detail.quantity,
+                "unit_price": float(detail.unit_price),
             }
-            for line in draft["lines"]
+            for detail in details
         ],
-        "totalAmount": round(
-            sum(float(line["unit_price"]) * int(line["quantity"]) for line in draft["lines"]), 2
-        ),
+        "totalAmount": float(sum((detail.amount for detail in details), Decimal("0"))),
     }
     if draft.get("expected_arrival_date"):
         payload["expectedArrivalDate"] = draft["expected_arrival_date"]

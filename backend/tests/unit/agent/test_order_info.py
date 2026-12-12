@@ -100,3 +100,33 @@ def test_read_only_requests_never_interrupt(text: str) -> None:
 def test_missing_or_order_like_request_is_allowed(text: str | None) -> None:
     """没传原话时放行：不能凭「没传」就断定它是只读。"""
     assert interrupt_allowed(text) == (True, "")
+
+
+def test_total_amount_uses_the_same_decimal_math_as_the_order() -> None:
+    """总额必须和真正建单的金额一致：2.675 × 4 = 10.72，不是 float 的 10.70。"""
+    from autoparts.agent.harness.order_info import _result
+
+    payload = _result(
+        _draft(lines=[{"part_id": 1, "quantity": 4, "unit_price": "2.675"}]),
+        [],
+    )
+
+    assert payload["totalAmount"] == 10.72
+    assert payload["lines"][0]["unit_price"] == 2.68  # 单价按分四舍五入，行金额一致
+
+
+def test_total_amount_sums_lines_not_the_raw_products() -> None:
+    from autoparts.agent.harness.order_info import _result
+
+    payload = _result(
+        _draft(
+            lines=[
+                {"part_id": 1, "quantity": 3, "unit_price": "0.335"},
+                {"part_id": 2, "quantity": 3, "unit_price": "0.335"},
+            ]
+        ),
+        [],
+    )
+
+    # 每行 3 × 0.34 = 1.02；用 float 直接算会得到 2.01
+    assert payload["totalAmount"] == 2.04
