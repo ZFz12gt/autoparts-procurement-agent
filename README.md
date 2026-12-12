@@ -131,7 +131,7 @@ npm run dev                   # http://localhost:3000
 没有密钥也能跑工具链：MCP Server 与假 ERP 不调模型，只有 API/Agent 进程需要 `DEEPSEEK_API_KEY`。
 
 换模型不用改代码：只要宿主支持 OpenAI 兼容协议，`LLM_BASE_URL` 指过去、`LLM_MODEL`
-写上模型名即可（变量名里的 `deepseek` 是历史包袂；`LLM_MODEL` 必须是能绑工具的模型，
+写上模型名即可（变量名里的 `deepseek` 是历史遗留命名；`LLM_MODEL` 必须是能绑工具的模型，
 `LLM_THINKING_MODEL` 用于评审、随便便宜的对话模型）。完整清单见 `backend/.env.example`。
 
 ### 一条命令起整套（Docker）
@@ -145,6 +145,22 @@ DEEPSEEK_API_KEY=sk-... docker compose up --build
 `api` 用 `--network` 里的服务名连 `mcp`、`mcp` 连 `mock-erp`；前端在**构建期**注入 API 地址
 （`NEXT_PUBLIC_*` 会被内联，运行期再设无效）。不配密钥时 `api` 会启动失败并打印原因，
 其余三个照常可跑。
+
+### 本地开发要不要开 Docker（可选）
+
+`tasks.py dev` 起的三个都是本机进程，**默认不需要任何容器**，Docker Desktop 可以关着。
+只有下面两件事需要：
+
+| 想得到什么 | 怎么做 |
+| --- | --- |
+| 会话与待审批记录重启不丢 | `docker compose up -d mongo`，再把 `backend/.env` 里的 `MONGO_URI` 解开 |
+| 模型能跑 python / 出图 / 跑技能脚本 | `docker build -f backend/config/sandbox.Dockerfile -t autoparts-sandbox:latest .`，然后在 `.env` 里开 `SANDBOX_ENABLED=true` 并把 `SANDBOX_IMAGE` 指向它；沙箱容器按调用现起现删，**不要手起** |
+
+两个坑：
+
+- `STORAGE_ALLOW_LOCAL_FALLBACK=false`：填了 `MONGO_URI` 但 mongo 没起来，`api` 会启动失败——
+  这是有意的，免得重启后才发现数据没了（想降级就改成 `true`）。
+- 本地开发别用 `docker compose up` 起整套：会和 `tasks.py dev` 抢 8000 / 9000 / 8081 / 3000。
 
 ## 质量门禁
 
