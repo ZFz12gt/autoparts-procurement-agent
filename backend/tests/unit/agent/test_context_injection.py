@@ -47,7 +47,9 @@ def test_injects_again_on_a_later_turn_with_the_new_date() -> None:
     state = {
         "messages": [
             HumanMessage("查库存"),
-            SystemMessage(content="[运行上下文]\n今天是 2026-01-31（涉及「本月/上个月/最近」时以它为准）。"),
+            SystemMessage(
+                content="[运行上下文]\n今天是 2026-01-31（涉及「本月/上个月/最近」时以它为准）。"
+            ),
             SystemMessage(content="上一轮的回答"),
             HumanMessage("本月采购了多少"),
         ]
