@@ -189,16 +189,6 @@ export async function collect(
   return events;
 }
 
-export function isTerminal(event: ChatEvent): boolean {
-  // approval / interrupt 也是回合的临时终点：后面的帧要等用户动作才会来
-  return (
-    event.type === "done" ||
-    event.type === "error" ||
-    event.type === "approval" ||
-    event.type === "interrupt"
-  );
-}
-
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();

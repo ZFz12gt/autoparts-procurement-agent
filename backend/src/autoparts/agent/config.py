@@ -20,12 +20,10 @@ from enum import StrEnum
 from ..domain.errors import DomainError
 
 __all__ = [
-    "PROFILES",
     "THINKING_PROFILE",
     "TOOL_PROFILE",
     "LlmProfile",
     "LlmPurpose",
-    "profile_for",
 ]
 
 
@@ -82,12 +80,3 @@ THINKING_PROFILE = LlmProfile(
     supports_tools=False,
     note="评审/分析单次调用，不复用 Agent 循环，避免和工具 schema 打架",
 )
-
-PROFILES: dict[LlmPurpose, LlmProfile] = {
-    LlmPurpose.TOOL_USE: TOOL_PROFILE,
-    LlmPurpose.THINKING: THINKING_PROFILE,
-}
-
-
-def profile_for(purpose: LlmPurpose) -> LlmProfile:
-    return PROFILES[LlmPurpose(purpose)]

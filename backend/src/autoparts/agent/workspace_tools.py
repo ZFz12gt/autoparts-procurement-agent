@@ -18,14 +18,13 @@ from ..shared.envelope import ToolResult, serialize
 from ..shared.errors import BusinessError
 from .request_scope import current_user
 from .sandbox import SandboxResult, check_code
-from .workspace import MAX_FILE_BYTES, Workspace
+from .workspace import Workspace
 
 #: 「把这段代码在沙箱里跑一遍」。app 装配时把 `sandbox.run` 包一层传进来。
 WorkspaceRunner = Callable[[str, Path], Awaitable[SandboxResult]]
 
 __all__ = [
     "LIST_TOOL",
-    "MAX_FILE_BYTES",
     "READ_TOOL",
     "RUN_TOOL",
     "WRITE_TOOL",

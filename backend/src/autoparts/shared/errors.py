@@ -32,8 +32,6 @@ __all__ = [
     "InfrastructureError",
     "ParamError",
     "describe",
-    "error_type_of",
-    "http_status_of",
 ]
 
 _MESSAGE_LIMIT = 300
@@ -142,17 +140,3 @@ def describe(exc: BaseException) -> dict[str, Any]:
         "message": f"{type(exc).__name__}: {exc}"[:_MESSAGE_LIMIT],
         "hint": InfrastructureError.default_hint,
     }
-
-
-def error_type_of(exc: BaseException) -> ErrorType:
-    """取异常分类；未预期异常归入 `system`。"""
-    if isinstance(exc, AppError):
-        return exc.error_type
-    return "system"
-
-
-def http_status_of(exc: BaseException) -> int:
-    """取 HTTP 状态码；`config` 类不对外暴露细节，统一 500。"""
-    if isinstance(exc, AppError):
-        return exc.http_status
-    return 500

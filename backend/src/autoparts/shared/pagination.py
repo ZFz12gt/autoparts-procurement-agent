@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -15,7 +14,6 @@ from .errors import InfrastructureError, ParamError
 __all__ = ["MAX_PAGE_SIZE", "Page", "PageQuery"]
 
 T = TypeVar("T")
-U = TypeVar("U")
 
 #: 值对象的硬天花板。放大 size 换「一次拿完」会直接把工具返回撑爆上下文预算。
 #: 这里只表达「合法域有多大」，与 ``Settings.mcp_max_page_size`` 的 ``le`` 对齐；
@@ -57,11 +55,6 @@ class PageQuery:
             if not name or not isinstance(value, str):
                 raise ParamError(f"筛选条件必须是（非空名字, 字符串值），收到 {name!r}={value!r}")
 
-    @property
-    def offset(self) -> int:
-        """0-based 偏移，给内存筛选/切片用。"""
-        return (self.current - 1) * self.size
-
     def params(self) -> dict[str, object]:
         """拼给 ERP 的 query string。分页与筛选只在这里拼一次。"""
         base: dict[str, object] = {"current": self.current, "size": self.size}
@@ -97,20 +90,3 @@ class Page(Generic[T]):
     def pages(self) -> int:
         """总页数。空结果集也算 0 页，不补一个虚假的第 1 页。"""
         return -(-self.total // self.size) if self.size else 0
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.items
-
-    @property
-    def has_next(self) -> bool:
-        return self.current < self.pages
-
-    def map(self, transform: Callable[[T], U]) -> Page[U]:
-        """把每个元素换一种表示，分页元信息原样保留（映射器用它做批量转换）。"""
-        return Page(
-            items=tuple(transform(item) for item in self.items),
-            total=self.total,
-            current=self.current,
-            size=self.size,
-        )

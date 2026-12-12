@@ -25,24 +25,11 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from ...shared.envelope import ToolResult, serialize
 from ...shared.errors import BusinessError
 from ...shared.log import get_logger
+from .approval import APPROVAL_TOOLS
 
 __all__ = ["CallLimitMiddleware", "CallLimits", "EscalationPolicy", "escalate"]
 
 logger = get_logger(__name__)
-
-#: 触发评审升级的写工具（与审批白名单同一批；这里不 import 是为了避免循环依赖）。
-_WRITE_HINTS = frozenset(
-    {
-        "part_create",
-        "supplier_create",
-        "supplier_update_status",
-        "inventory_inbound",
-        "inventory_outbound",
-        "order_create",
-        "order_update",
-        "order_update_status",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +57,7 @@ def escalate(
     policy: EscalationPolicy = EscalationPolicy(),
 ) -> Escalation:
     """执行结束后判一次。返回 ``needed=False`` 时才真的跳过评审。"""
-    if policy.on_write and any(name in _WRITE_HINTS for name in tool_names):
+    if policy.on_write and any(name in APPROVAL_TOOLS for name in tool_names):
         return Escalation(True, "本轮执行了写操作")
     if policy.on_tool_error and errors:
         return Escalation(True, f"本轮有 {errors} 次工具失败")

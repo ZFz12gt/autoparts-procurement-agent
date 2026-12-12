@@ -229,19 +229,6 @@ def build_middlewares(
     return middlewares
 
 
-class MemoryRecallMiddleware(AgentMiddleware):
-    """（已移除）按提问召回记忆。
-
-    记忆注入统一由 ``memory.MemoryInjectionMiddleware`` 负责（稳定偏好 + 近期任务，
-    每轮刷新）。保留这个名字只为让旧引用立刻报错，而不是静默失效。
-    """
-
-    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
-        raise NotImplementedError(
-            "MemoryRecallMiddleware 已移除：改用 memory.MemoryInjectionMiddleware"
-        )
-
-
 def warm_memory_from_tool(tool: BaseTool | None) -> MemoryProvider | None:
     """把「低库存」工具变成预热数据源。没有这个工具（降级模式）就不预热。"""
     if tool is None:

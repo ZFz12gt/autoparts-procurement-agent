@@ -899,7 +899,7 @@ def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
         )
 
 
-async def _persist(coro: Awaitable[None], what: str) -> None:
+async def _persist(coro: Awaitable[Any], what: str) -> None:
     """落库失败只记日志——答案已经在手里，终止帧不能因为存储抖动而消失。
 
     done 帧在异常边界之外曾经是「答案已发完、界面永远转圈」的直接原因：

@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from . import namespaces as ns
-from .backend import MemoryBackend, MemoryEntry
+from .backend import MemoryBackend, MemoryEntry, _slug
 from .config import DEFAULT_MEMORY_CONFIG, MemoryConfig
 
 __all__ = ["NOTES_KEY", "STABLE_PREFERENCE_KEYS", "MemoryKeeper", "bigrams", "now_iso"]
@@ -363,12 +363,6 @@ class MemoryKeeper:
 
 
 # ---------------------------------------------------------------- 工具函数
-
-
-def _slug(text: str, limit: int = 40) -> str:
-    safe = re.sub(r"\s+", "_", (text or "").strip())
-    return safe[:limit].strip("_") or "note"
-
 
 def bigrams(text: str) -> set[str]:
     """中英文混排的粗粒度切词：英文按单词、中文按二元组。

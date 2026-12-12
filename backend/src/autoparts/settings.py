@@ -129,7 +129,6 @@ class Settings(BaseSettings):
     # 不设成必填：MCP Server、假 ERP 这些进程根本不调模型，凭什么要它们提供 LLM 密钥。
     # 需要模型的地方显式调 ``require_llm_key()``，缺了就在那个进程启动时报错。
     deepseek_api_key: SecretStr | None = None
-    llm_model: str = "deepseek-chat"
     llm_base_url: str = "https://api.deepseek.com"
 
     # ---------- ERP 后端 ----------
@@ -176,7 +175,7 @@ class Settings(BaseSettings):
             raise ValueError("必须以 http:// 或 https:// 开头")
         return candidate.rstrip("/")
 
-    @field_validator("llm_model", "mcp_host")
+    @field_validator("mcp_host")
     @classmethod
     def _check_not_blank(cls, value: str) -> str:
         if not value.strip():
@@ -203,10 +202,6 @@ class Settings(BaseSettings):
         return self.deepseek_api_key
 
     @property
-    def is_prod(self) -> bool:
-        return self.app_env == "prod"
-
-    @property
     def mcp_sse_url(self) -> str:
         """MCP 客户端连接地址。
 
@@ -221,7 +216,6 @@ class Settings(BaseSettings):
         return {
             "app_env": self.app_env,
             "log_level": self.log_level,
-            "llm_model": self.llm_model,
             "llm_base_url": self.llm_base_url,
             "deepseek_api_key": "***" if self.deepseek_api_key is not None else "",
             "erp_base_url": self.erp_base_url,

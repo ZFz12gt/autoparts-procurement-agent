@@ -18,7 +18,6 @@ import json
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -214,5 +213,3 @@ class MongoTraceStore:
 
         return await asyncio.to_thread(_read)
 
-
-TraceSink = Callable[[dict[str, Any]], Any]
