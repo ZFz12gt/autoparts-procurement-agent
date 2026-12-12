@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from ...settings import get_settings
 from .store import MockErpStore
 
 __all__ = ["create_app"]
@@ -29,6 +30,8 @@ def ok(data: Any) -> dict[str, Any]:
 def create_app(store: MockErpStore | None = None) -> FastAPI:
     """应用工厂：测试里传自己的 store，避免用例之间互相污染。"""
     state = store or MockErpStore()
+    # 单页上限与 MCP 工具层共用一个部署参数，否则工具放行 size=100、这里 422
+    max_page_size = get_settings().mcp_max_page_size
     app = FastAPI(title="Mock ERP（演示用）", version="0.1.0")
 
     @app.exception_handler(HTTPException)
@@ -64,7 +67,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
     @app.get("/api/parts/page")
     async def part_page(
         current: int = Query(1, ge=1),
-        size: int = Query(10, ge=1, le=50),
+        size: int = Query(10, ge=1, le=max_page_size),
         name: str = "",
         category: str = "",
         supplier_id: int | None = Query(None),
@@ -95,7 +98,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
     @app.get("/api/suppliers/page")
     async def supplier_page(
         current: int = Query(1, ge=1),
-        size: int = Query(10, ge=1, le=50),
+        size: int = Query(10, ge=1, le=max_page_size),
         name: str = "",
         status: int | None = Query(None),
         credit_rating: str = "",
@@ -122,7 +125,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
     @app.get("/api/inventory/page")
     async def inventory_page(
         current: int = Query(1, ge=1),
-        size: int = Query(10, ge=1, le=50),
+        size: int = Query(10, ge=1, le=max_page_size),
         part_name: str = "",
         warehouse_location: str = "",
     ) -> dict[str, Any]:
@@ -156,7 +159,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
     @app.get("/api/orders/page")
     async def order_page(
         current: int = Query(1, ge=1),
-        size: int = Query(10, ge=1, le=50),
+        size: int = Query(10, ge=1, le=max_page_size),
         order_number: str = "",
         status: int | None = Query(None),
         start_date: date | None = None,
@@ -180,7 +183,7 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
         start: date | None = None,
         end: date | None = None,
         current: int = Query(1, ge=1),
-        size: int = Query(10, ge=1, le=50),
+        size: int = Query(10, ge=1, le=max_page_size),
     ) -> dict[str, Any]:
         return ok(
             state.order_lines(
