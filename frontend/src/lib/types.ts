@@ -27,7 +27,13 @@ export type ChatEvent =
   | { type: "start"; sessionId: string }
   | { type: "token"; text: string; source?: string }
   | { type: "tool_start"; name: string; args: unknown }
-  | { type: "tool_end"; name: string; ok: boolean; preview: string }
+  | {
+      type: "tool_result";
+      name: string;
+      content: string;
+      truncated: boolean;
+    }
+  | { type: "tool_end"; name: string; ok: boolean; preview: string; truncated?: boolean }
   | { type: "phase"; phase: Phase; label: string }
   | { type: "todo_update"; todos: unknown }
   | {
@@ -96,12 +102,21 @@ export function toChatEvent(frame: RawFrame): ChatEvent | null {
       return { type: "token", text: str(data.text), source: str(data.source, "main") };
     case "tool_start":
       return { type: "tool_start", name: str(data.name), args: data.arguments };
+    case "tool_result":
+      // 工具正文比 preview 宽得多：表单/图表 JSON 要从这里读，截断的预览解析不了
+      return {
+        type: "tool_result",
+        name: str(data.name),
+        content: str(data.content),
+        truncated: data.truncated === true,
+      };
     case "tool_end":
       return {
         type: "tool_end",
         name: str(data.name),
         ok: data.ok === true,
         preview: str(data.preview),
+        truncated: data.truncated === true,
       };
     case "phase": {
       const phase = str(data.phase) as Phase;

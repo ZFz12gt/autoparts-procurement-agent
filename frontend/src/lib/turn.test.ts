@@ -419,3 +419,25 @@ describe("子 Agent 的 token", () => {
     expect(texts(state.items)).toEqual(["先后"]);
   });
 });
+
+describe("工具正文与截断", () => {
+  it("tool_result 的正文存在卡片上，供表单/图表解析", () => {
+    const body = '{"ok":true,"data":{"kind":"form","fields":[]}}';
+    const state = run([
+      { type: "tool_start", name: "ask_missing_fields", args: {} },
+      { type: "tool_result", name: "ask_missing_fields", content: body, truncated: false },
+      { type: "tool_end", name: "ask_missing_fields", ok: true, preview: '{"ok":true,"data":', truncated: true },
+    ]);
+
+    expect(state.items[0]).toMatchObject({ result: body, truncated: true });
+  });
+
+  it("没有 tool_result 时沿用预览（普通小结果）", () => {
+    const state = run([
+      { type: "tool_start", name: "part_query", args: {} },
+      { type: "tool_end", name: "part_query", ok: true, preview: '{"total":1}' },
+    ]);
+
+    expect(state.items[0]).toMatchObject({ preview: '{"total":1}', truncated: false });
+  });
+});

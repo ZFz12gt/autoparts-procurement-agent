@@ -20,7 +20,18 @@ export type TurnItem =
   | { kind: "user"; id: string; text: string }
   | { kind: "assistant"; id: string; text: string; streaming: boolean }
   | { kind: "subagent"; id: string; source: string; text: string }
-  | { kind: "tool"; id: string; name: string; status: ToolStatus; preview: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      status: ToolStatus;
+      /** ``tool_end`` 的预览（600 字符）：只用于显示。 */
+      preview: string;
+      /** ``tool_result`` 的正文（2000 字符）：表单/图表从这里解析。 */
+      result?: string;
+      /** 后端说已经截断：内容不再完整，不能再当 JSON 解析。 */
+      truncated?: boolean;
+    }
   | { kind: "note"; id: string; text: string }
   | { kind: "error"; id: string; message: string; hint?: string };
 
@@ -132,7 +143,9 @@ export function consumeTool(state: TurnState, id: string): TurnState {
   return {
     ...state,
     items: state.items.map((item) =>
-      item.kind === "tool" && item.id === id ? { ...item, preview: "" } : item,
+      item.kind === "tool" && item.id === id
+        ? { ...item, preview: "", result: undefined, truncated: false }
+        : item,
     ),
   };
 }
@@ -192,9 +205,23 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
         ],
       };
 
+    case "tool_result": {
+      // 正文先到、tool_end 后到：先存在卡片上，等 tool_end 落地时一起用
+      const items = [...state.items];
+      const index = lastRunningTool(items, event.name);
+      if (index < 0) return state;
+      items[index] = {
+        ...(items[index] as ToolItem),
+        result: event.content,
+        truncated: event.truncated,
+      };
+      return { ...state, items };
+    }
+
     case "tool_end": {
       const items = [...state.items];
       const index = lastRunningTool(items, event.name);
+      const truncated = event.truncated === true;
       if (index < 0) {
         items.push({
           kind: "tool",
@@ -202,12 +229,14 @@ export function reduce(state: TurnState, event: ChatEvent): TurnState {
           name: event.name,
           status: event.ok ? "ok" : "failed",
           preview: event.preview,
+          truncated,
         });
       } else {
         items[index] = {
           ...(items[index] as ToolItem),
           status: event.ok ? "ok" : "failed",
           preview: event.preview,
+          truncated: truncated || (items[index] as ToolItem).truncated === true,
         };
       }
       return { ...state, items };

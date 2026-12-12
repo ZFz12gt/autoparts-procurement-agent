@@ -85,10 +85,15 @@ export default function ChatPanel({
       <div className="messages">
         {state.items.length === 0 ? <Welcome onPick={(hint) => void send(hint)} /> : null}
         {state.items.map((item) => {
-          const preview = item.kind === "tool" && item.status === "ok" ? item.preview : "";
-          const form = preview ? parseForm(preview) : null;
-          const chart = preview && !form ? parseChart(preview) : null;
-          const artifact = preview && !form && !chart ? parseArtifact(preview) : null;
+          // 表单/图表从 tool_result 的正文里解析：600 字符的预览会把 JSON 截在中间。
+          // 后端标了 truncated 就不要再试着解析——半截 JSON 只会渲染出一段坏 JSON。
+          const source =
+            item.kind === "tool" && item.status === "ok" && !item.truncated
+              ? item.result || item.preview
+              : "";
+          const form = source ? parseForm(source) : null;
+          const chart = source && !form ? parseChart(source) : null;
+          const artifact = source && !form && !chart ? parseArtifact(source) : null;
           if (artifact) {
             return (
               <ArtifactCard
