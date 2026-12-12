@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .seed import INVENTORY, ORDERS, PARTS, SUPPLIERS
+from .synthetic import ORDERS_SCALE, PARTS_SCALE, gen_inventory, gen_orders, gen_parts
 
 __all__ = ["MockErpStore"]
 
@@ -80,13 +81,26 @@ def _require(payload: Any, key: str) -> Any:
 class MockErpStore:
     """线程安全的内存数据。测试里每个用例建一个新实例，互不污染。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, parts_scale: int = PARTS_SCALE, orders_scale: int = ORDERS_SCALE) -> None:
         self._lock = threading.Lock()
-        self._parts = {row["id"]: dict(row) for row in PARTS}
+        parts = [*PARTS, *gen_parts(max(0, parts_scale - len(PARTS)))]
+        part_ids = [part["id"] for part in parts]
+        orders = [
+            *ORDERS,
+            *gen_orders(max(0, orders_scale - len(ORDERS)), part_ids),
+        ]
+        inventory = [*INVENTORY, *gen_inventory(parts[len(PARTS) :])]
+        self._parts = {row["id"]: dict(row) for row in parts}
         self._suppliers = {row["id"]: dict(row) for row in SUPPLIERS}
-        self._inventory = {row["id"]: dict(row) for row in INVENTORY}
-        self._orders = {row["id"]: dict(row) for row in ORDERS}
-        self._next_id = {"part": 100, "supplier": 100, "order": 100, "inventory": 100}
+        self._inventory = {row["id"]: dict(row) for row in inventory}
+        self._orders = {row["id"]: dict(row) for row in orders}
+        # 从现有最大 id 往后接：写死一个常数的话，规模超过它就会新建出重复 id 的档案
+        self._next_id = {
+            "part": max(self._parts) + 1,
+            "supplier": max(self._suppliers) + 1,
+            "order": max(self._orders) + 1,
+            "inventory": max(self._inventory) + 1,
+        }
 
     # ---------------------------------------------------------------- 零部件
     def part_get(self, part_id: int) -> dict[str, Any]:
