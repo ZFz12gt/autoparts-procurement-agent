@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -33,7 +33,7 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from ...agent.harness.approval import is_write_tool
 from ...agent.harness.limits import escalate
@@ -85,7 +85,9 @@ _MAX_CARDS = 40
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000, description="用户这次说的话")
+    message: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ] = Field(description="用户这次说的话")
     session_id: str | None = Field(default=None, description="续聊时带上；新会话留空")
     user_id: str = Field(default="", max_length=64, description="会话归属；留空表示不区分用户")
     username: str = Field(default="", max_length=64, description="展示用的用户名")
