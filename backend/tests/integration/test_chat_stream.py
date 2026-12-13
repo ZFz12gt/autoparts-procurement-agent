@@ -28,6 +28,7 @@ from autoparts.agent.harness.review_gate import ReviewGate
 from autoparts.api.app import create_app
 from autoparts.api.session import InMemoryConversationStore
 from autoparts.sessions import Session
+from autoparts.settings import get_settings
 from autoparts.shared.errors import BusinessError
 from fakes import ScriptedChatModel
 
@@ -44,6 +45,9 @@ async def chat_client(
         tool_source=mcp_server,
         model=model,
         store=store or InMemoryConversationStore(),
+        # 这几条用例验的是流与落库失败的处理，不需要真库：不显式关掉的话，
+        # 本机 .env 里的 MONGO_URI 会让它们变成「必须有 Mongo 在跑」。
+        settings=get_settings().model_copy(update={"mongo_uri": None}),
         # 默认给一个「一定判通过」的 grader。不给的话评审会用脚本模型自己当判官，
         # 它只会重复同一句答案，于是被打回重试到 max_iterations——帧里就会
         # 出现好几轮 phase/review，这些用例断言了个寂寞（改动前它们能过，
@@ -345,7 +349,12 @@ async def test_degraded_app_still_answers_without_tools(
         "open_tools_or_empty",
         functools.partial(app_module.open_tools_or_empty, retries=1, backoff=0),
     )
-    app = create_app(tool_source="http://127.0.0.1:1/sse", model=model)
+    app = create_app(
+        tool_source="http://127.0.0.1:1/sse",
+        model=model,
+        # 验的是降级，不是落库：不关掉真库的话这条用例就变成了「本机得先起 Mongo」
+        settings=get_settings().model_copy(update={"mongo_uri": None}),
+    )
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -30,7 +31,7 @@ from autoparts.mcp.deps import build_dependencies
 from autoparts.mcp.server import create_server
 
 from .dataset import CASES, EvalCase
-from .extended import EXTENDED
+from .extended import EXTENDED, JUDGEMENT
 from .metrics import component_metrics
 from .report import render
 from .scoring import CaseResult, score
@@ -40,7 +41,24 @@ RESULTS = Path(__file__).with_name("results")
 
 def cases_for(extended: bool = False) -> tuple[EvalCase, ...]:
     """正式集 / 全量集。扩展集要真模型才有意义，dry-run 跑它只是多一倍时间。"""
-    return (*CASES, *EXTENDED) if extended else CASES
+    return (*CASES, *EXTENDED, *JUDGEMENT) if extended else CASES
+
+
+async def _tools_and_checkpointer(stack: AsyncExitStack, server: object) -> tuple[list[Any], Any]:
+    """评测用的工具集：MCP 的 24 个 + 本进程自带的交互工具。
+
+    交互工具（表单 / 订单补字段 / 图表）不走 MCP，在 ``api/app.py`` 里作为 extras 注册。
+    漏了它们就会得出“模型不用表单工具”的结论——它手里根本没有这个工具，
+    只能用文字问用户要字段。真人真事：第一版 live 评测就这么误判了 4 条。
+    """
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from autoparts.agent.harness.forms import interaction_tools
+    from autoparts.agent.mcp_tools import open_tools_or_empty
+
+    tools = await open_tools_or_empty(stack, server)  # type: ignore[arg-type]
+    # request_order_info 会 interrupt，必须挂在有 checkpointer 的图上
+    return [*tools, *interaction_tools()], InMemorySaver()
 
 
 async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
@@ -49,7 +67,6 @@ async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
 
     from autoparts.agent.harness.config import load_harness_config
     from autoparts.agent.harness.middlewares import build_middlewares
-    from autoparts.agent.mcp_tools import open_tools_or_empty
     from autoparts.agent.runtime import build_agent
     from evals.business.fakes import ScriptedModel  # 本地假模型，见 fakes.py
 
@@ -57,7 +74,7 @@ async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
     async with httpx.AsyncClient(transport=transport, base_url="http://mock.erp") as erp:
         server = create_server(build_dependencies(ErpClient("http://mock.erp", client=erp)))
         async with AsyncExitStack() as stack:
-            tools = await open_tools_or_empty(stack, server)
+            tools, checkpointer = await _tools_and_checkpointer(stack, server)
             results: list[CaseResult] = []
             for case in cases:
                 model = ScriptedModel.for_case(case)
@@ -66,10 +83,14 @@ async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
                     model=model,
                     prompt="你是汽车零部件采购助手。",
                     middlewares=build_middlewares(load_harness_config()),
+                    checkpointer=checkpointer,
                 )
                 started = time.perf_counter()
                 try:
-                    state = await runtime.graph.ainvoke({"messages": [HumanMessage(case.question)]})
+                    state = await runtime.graph.ainvoke(
+                        {"messages": [HumanMessage(case.question)]},
+                        config={"configurable": {"thread_id": case.id}},
+                    )
                     answer = _final_text(state["messages"])
                     error = None
                     interrupted = bool(state.get("__interrupt__"))
@@ -135,7 +156,6 @@ async def run_live(
 
     from autoparts.agent.harness.config import load_harness_config
     from autoparts.agent.harness.middlewares import build_middlewares
-    from autoparts.agent.mcp_tools import open_tools_or_empty
     from autoparts.agent.runtime import build_agent
 
     model = _live_model()
@@ -144,19 +164,23 @@ async def run_live(
     async with httpx.AsyncClient(transport=transport, base_url="http://mock.erp") as erp:
         server = create_server(build_dependencies(ErpClient("http://mock.erp", client=erp)))
         async with AsyncExitStack() as stack:
-            tools = await open_tools_or_empty(stack, server)
+            tools, checkpointer = await _tools_and_checkpointer(stack, server)
             results: list[CaseResult] = []
             for case in cases:
                 runtime = build_agent(
                     tools,
                     model=model,  # type: ignore[arg-type]
                     middlewares=build_middlewares(load_harness_config()),
+                    checkpointer=checkpointer,
                 )
                 started = time.perf_counter()
                 called: list[str] = []
                 try:
                     state = await asyncio.wait_for(
-                        runtime.graph.ainvoke({"messages": [HumanMessage(case.question)]}),
+                        runtime.graph.ainvoke(
+                            {"messages": [HumanMessage(case.question)]},
+                            config={"configurable": {"thread_id": case.id}},
+                        ),
                         timeout=timeout_seconds,
                     )
                     messages = list(state["messages"])
