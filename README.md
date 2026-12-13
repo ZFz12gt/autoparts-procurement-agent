@@ -51,7 +51,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 | 代码沙箱 | 默认关闭；开启后在 `--network none --read-only --cap-drop ALL` + 自定义 seccomp 允许表的容器里算数，不降级到宿主执行 |
 | 沙箱工作区 | 按用户分目录的跨轮草稿区，挂到容器 `/work`：模型可以「写脚本 → 跑 → 改一行 → 再跑」，容器仍然一次性 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
-| 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。另有结构化埋点 `event()` / `@measured()`（`memory.inject`、`memory.refresh`、`memory.update` 等），配 `LANGFUSE_*` 且装了 `langfuse` 包时整轮上报 |
+| 回合 trace | 每次对话一条记录：阶段、工具耗时、**模型耗时与 token、首 token、模型耗时占比**、评审结论；`GET /api/traces` 可查，读法见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。另有结构化埋点 `event()` / `@measured()`（`memory.inject`、`memory.refresh`、`memory.update` 等），配 `LANGFUSE_*` 并 `uv sync --extra observability` 时整轮上报 |
 | 评测 | 业务 19 条 + 边界 18 条 + 判断题 3 条（写操作代跑审批闭环，断言看 ERP 流水与订单表）、记忆召回、技能渐进披露、trace 汇总、性能压测；见 [backend/evals/README.md](backend/evals/README.md) |
 
 ## 架构
@@ -170,7 +170,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 
 | 门禁 | 现状 |
 | --- | --- |
-| 后端测试 | 7 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、审批预检、业务评测 |
+| 后端测试 | 9 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、审批预检、模型侧埋点、trace 汇总、业务评测 |
 | 前端测试 | SSE 解析、回合归约 |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
@@ -184,20 +184,24 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | `tests/unit/agent/test_hybrid_routing.py` | 规则优先、模型兜底的判定边界 |
 | `tests/unit/agent/test_limits.py` | 长会话膨胀的两个回归，对应下面第一张数据表 |
 | `tests/unit/agent/test_approval_precheck.py` | 预检只在「能确定拒绝」时拦人，自己挂了就放行到审批 |
+| `tests/unit/agent/test_tracing.py` | 网关不回 usage 时不得静默归零；没吐 token 时首 token 是 `null` 不是 0 |
 | `tests/integration/test_business_eval.py` | 评测集自检，防「评测静默失效」 |
 | `frontend/src/lib/sse.test.ts` | 流式解析的断帧、粘包 |
 | `frontend/src/lib/turn.test.ts` | 回合状态机 |
 
-数据不是拍脑袋的，三份都在仓库里：
+数据不是拍脑袋的，四份都在仓库里：
 
 | 文件 | 回答什么问题 |
 | --- | --- |
 | `backend/evals/perf/results/summary.md` | 长会话为什么在第 9 轮报废，修完省了多少（N² → 线性） |
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
 | `backend/evals/business/results/live-20261213-201904/` | 真模型 40 条全量（含审批闭环、结构化断言、乱调占比）：通过率、耗时、token、每条成本 |
+| `backend/evals/observability/results/latest.json` | 真模型 12 轮的时延与首 token 分位、模型耗时占比（91%）、模型调用与 token；`collect --file` 可复算 |
 
 第三条只是结果。工具精确率 37% → 87% 的两个根因层次、每一处改了什么，见
-[`backend/evals/business/README.md`](backend/evals/business/README.md) 的「精确率」一节。
+[`backend/evals/business/README.md`](backend/evals/business/README.md) 的「精确率」一节；
+可观测性那几个数怎么读（为什么先看 `modelTimeRatio`），见
+[docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。
 
 ## 关键设计决策
 

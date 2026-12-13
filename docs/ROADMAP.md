@@ -130,6 +130,7 @@
 - [x] **C79** `feat(evals): 客户端侧驱动采集与 trace 对账`
 - [x] **C80** `feat(agent): 技能目录只读挂载，脚本能读自己的数据文件`
 - [x] **C81** `feat(agent): 沙箱工作区（跨轮可写 /work）`
+- [x] **C82** `feat(observability): trace 记模型侧，采集能回答「慢在哪」`
 
 ---
 
