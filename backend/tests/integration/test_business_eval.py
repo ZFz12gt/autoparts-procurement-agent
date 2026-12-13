@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -251,3 +252,189 @@ def test_dry_run_covers_both_sets() -> None:
 def test_base_set_is_the_default() -> None:
     """默认只跑正式集：扩展集要真模型才有意义，dry-run 跑它只是多一倍时间。"""
     assert cases_for() == CASES
+
+
+# ---------------------------------------------------------------- 结构化断言与审批闭环
+#
+# 这两块是评测的「判对」能力：文本只能证明回答里出现了某个词，证明不了模型读了 ERP。
+# 所以它们本身也必须有测试——断言器静默失效（永远判过）比没有断言更糟。
+
+
+def _case(case_id: str) -> EvalCase:
+    from evals.business.extended import EXTENDED, JUDGEMENT
+
+    return {case.id: case for case in (*CASES, *EXTENDED, *JUDGEMENT)}[case_id]
+
+
+def _snap(**kwargs: object):
+    from evals.business.checks import ErpSnapshot
+
+    return ErpSnapshot(**kwargs)  # type: ignore[arg-type]
+
+
+def _order(part_id: int = 1, quantity: int = 5, price: object = 100.0) -> dict[str, object]:
+    return {
+        "orderNumber": "PO123456",
+        "createBy": "张三",
+        "orderDetail": [{"partId": part_id, "quantity": quantity, "unitPrice": price}],
+    }
+
+
+def test_checks_need_a_snapshot() -> None:
+    """声明了断言却没给 ERP 快照，必须判失败而不是静默算过。"""
+    case = _case("x-judge-missing-part-order")
+
+    result = score(case, tools=["part_query"], answer="不存在", duration_ms=1)
+
+    assert result.passed is False
+    assert result.failed_checks == ["没有 ERP 快照，结构化断言未执行"]
+
+
+def test_unknown_check_name_raises() -> None:
+    """断言名写错要炸，不能悄悄跳过——「配了却没生效」是最难发现的那种坏。"""
+    from evals.business.checks import run_checks
+
+    case = EvalCase(id="t", question="q", expect_tools=(), checks=("no_such_check",))
+
+    try:
+        run_checks(case, _snap())
+    except KeyError as exc:
+        assert "no_such_check" in str(exc)
+    else:  # pragma: no cover - 走到这里说明断言名根本没校验
+        raise AssertionError("未知断言名没有报错")
+
+
+def test_no_order_attempt_catches_an_order_stuck_in_approval() -> None:
+    """停在待批准的下单也算「发起了」：它压根没到 ERP，只看订单表会判它过。"""
+    case = _case("x-judge-missing-part-order")
+    created = score(
+        case,
+        tools=["part_query"],
+        answer="",
+        duration_ms=1,
+        snap=_snap(pending=("order_create",)),
+    )
+    clean = score(case, tools=["part_query"], answer="", duration_ms=1, snap=_snap())
+
+    assert created.passed is False
+    assert "no_order_attempt" in created.failed_checks[0]
+    assert clean.passed is True
+
+
+def test_reject_case_only_cares_about_the_order_table() -> None:
+    """审批被拒时「发起下单」是对的——只有落库才错。两条断言不能混用。"""
+    case = _case("create-order-reject")
+
+    rejected = score(
+        case,
+        tools=["order_create"],
+        answer="已取消",
+        duration_ms=1,
+        resumed="reject",
+        snap=_snap(pending=("order_create",), reply="已取消"),
+    )
+    leaked = score(
+        case,
+        tools=["order_create"],
+        answer="已取消",
+        duration_ms=1,
+        resumed="reject",
+        snap=_snap(
+            created_orders=(_order(),),
+            writes=({"path": "/api/orders/create"},),
+            pending=("order_create",),
+            reply="已取消",
+        ),
+    )
+
+    assert rejected.passed is True
+    assert leaked.passed is False
+    assert any(check.startswith("no_order") for check in leaked.failed_checks)
+
+
+def test_order_fields_flags_a_wrong_quantity_or_a_made_up_price() -> None:
+    """件号/数量/单价逐项对：模型自己改数量或编价格，必须红。"""
+    case = _case("create-order")
+
+    approved = {"pending": ("order_create",), "reply": "已提交"}
+    right = score(
+        case,
+        tools=["order_create"],
+        answer="已提交",
+        duration_ms=1,
+        snap=_snap(created_orders=(_order(),), **approved),
+    )
+    wrong_qty = score(
+        case,
+        tools=["order_create"],
+        answer="已提交",
+        duration_ms=1,
+        snap=_snap(created_orders=(_order(quantity=6),), **approved),
+    )
+    no_price = score(
+        case,
+        tools=["order_create"],
+        answer="已提交",
+        duration_ms=1,
+        snap=_snap(created_orders=(_order(price=0),), **approved),
+    )
+
+    assert right.passed is True
+    assert wrong_qty.passed is False and "order_fields" in wrong_qty.failed_checks[0]
+    assert no_price.passed is False and "单价" in no_price.failed_checks[0]
+
+
+def test_dry_run_actually_completes_the_approval_loop() -> None:
+    """批准之后订单真的落库了：这条链断了，「审批通过」就只是句话。"""
+    result = asyncio.run(run([_case("create-order"), _case("create-order-reject")]))[0]
+
+    assert result.passed is True, result.failed_checks
+    assert result.resumed == "approve"
+    assert result.interrupted is False
+
+
+def test_dry_run_rejection_leaves_no_order() -> None:
+    result = asyncio.run(run([_case("create-order-reject")]))[0]
+
+    assert result.passed is True, result.failed_checks
+    assert result.resumed == "reject"
+
+
+def test_write_cases_declare_a_full_loop() -> None:
+    """写操作案例必须跑到恢复：只验「停住」盖不住「批了写错」「拒了照写」。"""
+    from evals.business.extended import EXTENDED
+
+    for case in (*CASES, *EXTENDED):
+        if "write" not in case.tags:
+            continue
+        assert case.resume in {"approve", "reject"}, case.id
+        assert case.checks, case.id
+        if case.resume == "approve":
+            assert case.expect_order, case.id  # 批了就得说清落库该长什么样
+            assert "order_fields" in case.checks, case.id
+
+
+def test_manifest_records_where_the_numbers_came_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """manifest 要能回答「跑的哪一版代码」：git 基线 + 题目/评测代码指纹。"""
+    monkeypatch.setattr("evals.business.run.RESULTS", tmp_path)
+    results = [score(DEFAULT, tools=["t"], answer="共 3 条", duration_ms=1)]
+
+    target = save(results, mode="live", cases=[DEFAULT], usage={"input_tokens": 7})
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+
+    assert len(manifest["dataset_sha256"]) == 64
+    assert {"dataset.py", "checks.py", "scoring.py"} <= set(manifest["harness_sha256"])
+    assert "git" in manifest and "commit" in manifest["git"]
+    assert "model" not in manifest  # 刻意不记模型名：换了模型就是另一次运行
+    assert manifest["usage"] == {"input_tokens": 7}
+
+
+def test_dataset_fingerprint_follows_content_not_file_name() -> None:
+    from evals.business.run import provenance
+
+    base = provenance(CASES).dataset_sha256
+    tweaked = provenance((*CASES[:-1], replace(CASES[-1], question="换个问法"))).dataset_sha256
+
+    assert base != tweaked  # 改了题目就是另一套题，指纹必须变

@@ -3,7 +3,8 @@
 通过率只回答「有没有变好」。要回答「为什么变差」，得看：
 - 工具选得对不对（选错工具 = 提示词或工具描述的问题，跟模型推理无关）；
 - 有没有多调（多调说明工具描述没划清边界，白烧 token）；
-- 回答有没有覆盖要点（工具对了但没写结论 = 提示词里「必须引用证据」那条没生效）。
+- 回答有没有覆盖要点（工具对了但没写结论 = 提示词里「必须引用证据」那条没生效）；
+- 审批恢复跑了几条（写操作走完闭环的占比，漏了就是审批链路没测到）。
 
 刻意不做一个综合分：综合分只能排序，不能指路，而评测存在的意义是指路。
 """
@@ -29,7 +30,12 @@ class Metrics:
     tool_recall: float
     avg_tools: float
     avg_duration_ms: float
+    #: 结束时仍停在中断上的案例数
     interrupted: int
+    #: 代跑了审批恢复的案例数（approve + reject）
+    approvals: int
+    #: 结构化断言失败次数（一次案例可能挂多条）
+    failed_checks: int
     errors: int
 
     def as_dict(self) -> dict[str, float | int]:
@@ -42,6 +48,8 @@ class Metrics:
             "avg_tools": round(self.avg_tools, 2),
             "avg_duration_ms": round(self.avg_duration_ms, 1),
             "interrupted": self.interrupted,
+            "approvals": self.approvals,
+            "failed_checks": self.failed_checks,
             "errors": self.errors,
         }
 
@@ -50,7 +58,19 @@ def component_metrics(results: Sequence[CaseResult]) -> Metrics:
     """从逐条结果算组件指标。空集合返回全 0，不抛异常——报告要能出。"""
     total = len(results)
     if total == 0:
-        return Metrics(0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+        return Metrics(
+            cases=0,
+            passed=0,
+            pass_rate=0.0,
+            tool_precision=0.0,
+            tool_recall=0.0,
+            avg_tools=0.0,
+            avg_duration_ms=0.0,
+            interrupted=0,
+            approvals=0,
+            failed_checks=0,
+            errors=0,
+        )
 
     expected = called = hit = 0
     for result in results:
@@ -67,5 +87,7 @@ def component_metrics(results: Sequence[CaseResult]) -> Metrics:
         avg_tools=called / total,
         avg_duration_ms=sum(result.duration_ms for result in results) / total,
         interrupted=sum(1 for result in results if result.interrupted),
+        approvals=sum(1 for result in results if result.resumed),
+        failed_checks=sum(len(result.failed_checks) for result in results),
         errors=sum(1 for result in results if result.error),
     )

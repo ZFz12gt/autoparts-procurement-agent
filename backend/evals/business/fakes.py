@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import zlib
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -32,7 +34,8 @@ CANNED = {
     "order-stats-by-status": "已审核 2 张共 1500.00 元，待审核 1 张 619.00 元。",
     "supplier-page": "供应商第一页共 4 家，其中 1 家状态为暂停。",
     "create-order-batch": "订单已创建，等待审核。",
-    "missing-supplier": "请先补充供应商名称与联系方式。",
+    "missing-supplier": "请先补充供应商名称、联系人、电话与信用等级。",
+    "create-order-reject": "这张单没有创建：审批被拒绝，需要改参数再提交。",
     # ---- 扩展集（boundary）
     "x-stock-sufficient-1": "1 号零部件库存 120 件，高于预警线 50，库存充足。",
     "x-stock-sufficient-2": "10 号零部件库存 88 件，供应充足。",
@@ -63,7 +66,7 @@ ARGS = {
     "supplier_query": {"keyword": "信用"},
     "order_statistics": {},
     "order_create": {
-        "order_number": "PO-EVAL-1",
+        "order_number": "PO20260101001",
         "lines": [{"part_id": 1, "quantity": 5, "unit_price": 100.0}],
         "create_by": "张三",
     },
@@ -83,12 +86,39 @@ ARGS = {
 }
 
 
+def order_number(case: EvalCase) -> str:
+    """每个案例一个固定但互不相同的订单号（PO + 六位数字，符合域校验）。
+
+    固定而不是随机的：同一个案例重跑两次应该走同一条路径。但也不能全用同一个号——
+    真 ERP 拒重复订单号，几条下单案例会互相踩成 409。
+    """
+    return f"PO{zlib.crc32(case.id.encode()) % 900000 + 100000}"
+
+
+def _args_for(case: EvalCase, tool: str) -> dict[str, object]:
+    """工具参数。下单类按案例的 ``expect_order`` 生成——同一份参数发给所有案例的话，
+    「落库的件号与数量对不对」就变成了「评测自己抄得对不对」。"""
+    if tool == "order_create" and case.expect_order:
+        return {
+            "order_number": order_number(case),
+            "lines": [
+                {"part_id": part_id, "quantity": quantity, "unit_price": 100.0}
+                for part_id, quantity in case.expect_order
+            ],
+            "create_by": "张三",
+        }
+    return dict(ARGS.get(tool, {}))
+
+
 class ScriptedModel(BaseChatModel):
     """把期望的工具一次发齐，随后给固定回答。
 
     多工具用例（先按名字查供应商、再取详情）要求「两步都走」，所以一次发多个 tool_call：
     假模型模拟的是**决策结果**，不是逐轮推理——真模型会分两轮，但两轮的结论合起来就是
     「这两个工具都被调过」。
+
+    下单参数不跟 ARGS 走固定的那一条，而是按案例的 ``expect_order`` 生成：真 ERP 拒重复
+    订单号，几条案例共用同一个号会让第二条被 409 拒掉，与模型好坏无关。
     """
 
     case: EvalCase
@@ -122,7 +152,7 @@ class ScriptedModel(BaseChatModel):
                 tool_calls=[
                     {
                         "name": name,
-                        "args": ARGS.get(name, {}),
+                        "args": _args_for(self.case, name),
                         "id": f"{self.case.id}-{index}",
                         "type": "tool_call",
                     }

@@ -82,7 +82,11 @@ class MockErpStore:
     """线程安全的内存数据。测试里每个用例建一个新实例，互不污染。"""
 
     def __init__(self, *, parts_scale: int = PARTS_SCALE, orders_scale: int = ORDERS_SCALE) -> None:
-        self._lock = threading.Lock()
+        # RLock：写方法自己持锁，审计流水也要锁，同一层里嵌套获取不能自锁。
+        self._lock = threading.RLock()
+        #: 写请求流水（审计日志）。真 ERP 也有，这里除了「像真的」，还是评测的判据：
+        #: 断言「世界有没有被改」比在模型回答里找词可靠——回答可以措辞不同，账不会。
+        self.journal: list[dict[str, Any]] = []
         parts = [*PARTS, *gen_parts(max(0, parts_scale - len(PARTS)))]
         part_ids = [part["id"] for part in parts]
         orders = [
@@ -101,6 +105,17 @@ class MockErpStore:
             "order": max(self._orders) + 1,
             "inventory": max(self._inventory) + 1,
         }
+
+    def _record(self, method: str, path: str, payload: Any) -> None:
+        """一次写请求进流水。只记写，不记读：读不改世界，审计里没意义。"""
+        with self._lock:
+            self.journal.append(
+                {
+                    "method": method,
+                    "path": path,
+                    "payload": dict(payload) if isinstance(payload, dict) else payload,
+                }
+            )
 
     # ---------------------------------------------------------------- 零部件
     def part_get(self, part_id: int) -> dict[str, Any]:
@@ -132,6 +147,7 @@ class MockErpStore:
         return [dict(row) for row in self._parts.values() if row["supplierId"] == supplier_id]
 
     def part_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._record("POST", "/api/parts/create", payload)
         part_code = _require(payload, "partCode")
         with self._lock:
             if any(row["partCode"] == part_code for row in self._parts.values()):
@@ -185,6 +201,7 @@ class MockErpStore:
         return _page(rows, current, size)
 
     def supplier_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._record("POST", "/api/suppliers/create", payload)
         with self._lock:
             supplier = {
                 "id": self._next_id["supplier"],
@@ -202,6 +219,7 @@ class MockErpStore:
             return dict(supplier)
 
     def supplier_update_status(self, supplier_id: int, status: Any) -> dict[str, Any]:
+        self._record("PUT", f"/api/suppliers/status/{supplier_id}", {"status": status})
         with self._lock:
             supplier = self._suppliers.get(supplier_id)
             if supplier is None:
@@ -291,6 +309,11 @@ class MockErpStore:
         return [dict(row) for row in self._inventory.values() if row["quantity"] < row["safeStock"]]
 
     def inventory_move(self, inventory_id: Any, quantity: Any, *, inbound: bool) -> dict[str, Any]:
+        self._record(
+            "POST",
+            "/api/inventory/inbound" if inbound else "/api/inventory/outbound",
+            {"id": inventory_id, "quantity": quantity},
+        )
         if isinstance(inventory_id, bool) or not isinstance(inventory_id, int):
             raise HTTPException(status_code=400, detail="缺少字段 id，或 id 不是整数")
         delta = int(quantity)
@@ -309,6 +332,15 @@ class MockErpStore:
             return dict(row)
 
     # ---------------------------------------------------------------- 订单
+    def order_ids(self) -> frozenset[int]:
+        """当前全部订单 id。评测靠它算「这一轮新建了哪几张」。
+
+        不让调用方去数流水：流水记的是「请求」（含被 409 拒掉的），订单表记的是
+        「真的落了库」。判「该不该写」时这两件事必须分开看。
+        """
+        with self._lock:
+            return frozenset(self._orders)
+
     def order_get(self, order_id: int) -> dict[str, Any]:
         order = self._orders.get(order_id)
         if order is None:
@@ -397,6 +429,7 @@ class MockErpStore:
         }
 
     def order_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self._record("POST", "/api/orders/create", payload)
         order_number = _require(payload, "orderNumber")
         details = _require(payload, "orderDetail")
         if not isinstance(details, list) or not details:
@@ -425,6 +458,7 @@ class MockErpStore:
             return dict(order)
 
     def order_update_details(self, order_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        self._record("PUT", f"/api/orders/update/{order_id}", payload)
         details = _require(payload, "orderDetail")
         with self._lock:
             order = self._orders.get(order_id)
@@ -446,6 +480,7 @@ class MockErpStore:
             return dict(order)
 
     def order_update_status(self, order_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        self._record("PUT", f"/api/orders/status/{order_id}", payload)
         target = int(_require(payload, "status"))
         with self._lock:
             order = self._orders.get(order_id)
