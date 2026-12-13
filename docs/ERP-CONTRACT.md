@@ -22,7 +22,8 @@
 | | `POST /api/suppliers/status/{id}` | 停用/启用（写） |
 | inventory | `GET /api/inventory/get/{id}` | 单条 |
 | | `GET /api/inventory/page` | 分页 |
-| | `GET /api/inventory/check` | 全库盘点（汇总） |
+| | `GET /api/inventory/check` | 全库盘点（逐行汇总） |
+| | `GET /api/inventory/overview` | 全库总览（按分类聚合，固定 6 行） |
 | | `GET /api/inventory/warning` | 低于安全库存的批次 |
 | | `POST /api/inventory/inbound` | 入库（写） |
 | | `POST /api/inventory/outbound` | 出库（写） |
@@ -122,7 +123,7 @@ ERP 的字段名只在 `mappers.py` 出现一次。换 ERP 时**按下表改映�
 | 状态值域 | 订单 0~4、供应商 0/1 | 供应商状态有的用 `"ACTIVE"` 字符串、有的用 1/2：改 `from_erp` |
 | 鉴权 | 无 | 改 `client.py` 加头；令牌过期要重试一次而不是把 401 当业务错误 |
 | 限流 | 无 | `erp_max_retries` 现在是网络错误重试，限流要退避（429）后重试 |
-| 全表扫 | `/api/inventory/check` 一次给全部 | 真 ERP 通常限制单页 200~1000：仓储要改成翻页聚合，见 `evals/perf/results/scale.md` |
+| 全表扫 | `inventory_check` 不带参数走 `/api/inventory/overview`，只拿回 6 行分类汇总 | 真 ERP 上这个汇总要下推到数据库（索引/物化视图）；没有汇总接口就必须在仓储里翻页聚合，别把上万行拉回进程 |
 | 写操作的幂等 | 订单号重复返回 409 | 真 ERP 可能不查重：需要客户端生成幂等键，否则超时重试会下两张单 |
 
 最后一条最值得先确认：**下单接口有没有幂等保证**。没有的话，一次超时重试就是两张真实采购单。

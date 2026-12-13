@@ -199,9 +199,9 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | --- | --- |
 | `backend/evals/perf/results/summary.md` | 长会话为什么在第 9 轮报废，修完省了多少（N² → 线性） |
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
-| `backend/evals/business/results/live-20261212-184207/` | 真模型 36 条：通过率、耗时、token、每条成本、红的是哪几条 |
+| `backend/evals/business/results/live-20261213-153648/` | 真模型 39 条：通过率、耗时、token、每条成本、红的是哪几条 |
 
-第三条里 11 条失败逐条分类了（真缺口 / 评测口径 / 行为差异），见
+第三条里每次跑红的那几条逐条分类了（行为不对 / 断言不对 / 措辞不对），见
 [`backend/evals/business/README.md`](backend/evals/business/README.md)。
 
 ## 关键设计决策
@@ -265,10 +265,9 @@ frontend/
   这类必须先确认的风险，写在 [docs/ERP-CONTRACT.md](docs/ERP-CONTRACT.md)。
 - **checkpoint 没有清理**：25 轮长会话累计落库 12 MB（见 `evals/perf/results/summary.md`），
   现在既没有 TTL 也没有归档，长期跑下去 Mongo 会长大。
-- **全库盘点不随规模扩展**：`inventory_check` 不带 `part_id` 时会拉全库，
-  2 万条零件要 2 秒（见 `evals/perf/results/scale.md`）；超过这个量级应该强制按分类或供应商聚合。
 - **评测只覆盖单轮**：每条案例都是新会话，跨轮指代与上下文污染没测；
-  也不含 HTTP 层的评审打回，也没有人工标注的参考答案。
+  也不含 HTTP 层的评审打回。打分器只能匹配文本（断言不了「有没有真的读到 status=0」），
+  所以偶尔会出现「行为对、措辞不对」而判红的情况——报告里会如实标出来。
 
 ## 路线图
 
