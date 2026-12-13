@@ -12,13 +12,12 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from pydantic import Field
 
-from ...domain.inventory import Inventory, StockOverview
+from ...domain.inventory import StockOverview
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
 from ..deps import Dependencies
@@ -26,14 +25,6 @@ from .base import as_param, page_of, page_size_hint, param_id, param_int
 from .views import inventory_view, page_view, stock_summary
 
 __all__ = ["register_inventory_tools"]
-
-
-def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, Any]]:
-    """按零部件聚合批次，顺序保持 ERP 返回顺序（便于人工对照盘点表）。"""
-    grouped: dict[int, list[Inventory]] = defaultdict(list)
-    for row in rows:
-        grouped[row.part_id].append(row)
-    return [stock_summary(part_id, batches) for part_id, batches in grouped.items()]
 
 
 def _overview_view(overview: StockOverview) -> dict[str, Any]:
