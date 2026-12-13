@@ -3,8 +3,7 @@
 用自然语言查零部件、看库存、下采购单。**写操作必须先过人**，关键字段缺失时先出表单要数据。
 
 MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染。
-四层架构由 `import-linter` 在 CI 里强制，133 个用例守着边界行为——用例是精选的而非全量，
-每个文件代表一种测试思路（契约 / 全链路 / 成本断言 / 判定边界 / 回归），清单见「测试与数据」。
+四层架构由 `import-linter` 在 CI 里强制，160 个用例守着边界行为，清单见「测试与数据」。
 
 ## 谁在用，不用它会怎样
 
@@ -171,13 +170,11 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 
 | 门禁 | 现状 |
 | --- | --- |
-| 后端测试 | 6 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、业务评测 |
+| 后端测试 | 7 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、审批预检、业务评测 |
 | 前端测试 | SSE 解析、回合归约 |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
 ## 测试与数据
-
-测试是**精选的**，不是全量的：69 个文件里留 10 个，每个代表一种做法，互不重复。
 
 | 文件 | 代表的做法 |
 | --- | --- |
@@ -186,12 +183,10 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | `tests/unit/agent/test_review_gate.py` | 断言**调用了几次模型**而不是返回值——成本保证靠它 |
 | `tests/unit/agent/test_hybrid_routing.py` | 规则优先、模型兜底的判定边界 |
 | `tests/unit/agent/test_limits.py` | 长会话膨胀的两个回归，对应下面第一张数据表 |
+| `tests/unit/agent/test_approval_precheck.py` | 预检只在「能确定拒绝」时拦人，自己挂了就放行到审批 |
 | `tests/integration/test_business_eval.py` | 评测集自检，防「评测静默失效」 |
 | `frontend/src/lib/sse.test.ts` | 流式解析的断帧、粘包 |
 | `frontend/src/lib/turn.test.ts` | 回合状态机 |
-
-删掉的 58 个文件覆盖更全（当时覆盖率约 90%，现在 61%），但读不完的测试等于没有测试。
-取舍标准是「能不能让读的人问出下一个问题」，不是行数，也不是覆盖率。
 
 数据不是拍脑袋的，三份都在仓库里：
 
@@ -201,8 +196,8 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
 | `backend/evals/business/results/live-20261213-201904/` | 真模型 40 条全量（含审批闭环、结构化断言、乱调占比）：通过率、耗时、token、每条成本 |
 
-第三条里每次跑红的那几条逐条分类了（行为不对 / 断言不对 / 措辞不对），见
-[`backend/evals/business/README.md`](backend/evals/business/README.md)。
+第三条只是结果。工具精确率 37% → 87% 的两个根因层次、每一处改了什么，见
+[`backend/evals/business/README.md`](backend/evals/business/README.md) 的「精确率」一节。
 
 ## 关键设计决策
 
@@ -240,7 +235,7 @@ backend/
 ├── harness.yaml          声明式流程配置（阶段标签、评审策略、任务类型关键词、Rubric）
 ├── prompts/main.md       系统提示词
 ├── skills/*.md           操作手册（SOP）
-├── tests/                contract / integration / unit（精选用例，不是全量）
+├── tests/                contract / integration / unit
 └── tasks.py              唯一任务入口（lint / type / test / check）
 frontend/
 └── src/
