@@ -204,14 +204,15 @@ def test_report_includes_the_component_line() -> None:
 
 def test_extended_set_is_well_formed() -> None:
     """扩展集和正式集一样要能跑：id 不重复、每条都有兜底回答、工具都有参数。"""
-    from evals.business.extended import EXTENDED
+    from evals.business.extended import EXTENDED, JUDGEMENT
     from evals.business.fakes import ARGS, CANNED
 
-    assert len(EXTENDED) == 18
-    assert len({case.id for case in EXTENDED}) == 18
-    assert not ({case.id for case in EXTENDED} & {case.id for case in CASES})
-    assert [case.id for case in EXTENDED if case.id not in CANNED] == []
-    missing_args = {tool for case in EXTENDED for tool in case.expect_tools if tool not in ARGS}
+    cases = (*EXTENDED, *JUDGEMENT)
+    assert len(cases) == 21
+    assert len({case.id for case in cases}) == 21
+    assert not ({case.id for case in cases} & {case.id for case in CASES})
+    assert [case.id for case in cases if case.id not in CANNED] == []
+    missing_args = {tool for case in cases for tool in case.expect_tools if tool not in ARGS}
     assert missing_args == set()
 
 
@@ -243,7 +244,7 @@ def test_extended_set_marks_write_cases_as_interrupts() -> None:
 def test_dry_run_covers_both_sets() -> None:
     results = asyncio.run(run(cases_for(extended=True)))
 
-    assert len(results) == len(CASES) + 18
+    assert len(results) == len(CASES) + 21
     assert all(item.passed for item in results)
 
 

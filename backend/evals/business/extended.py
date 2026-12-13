@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from .dataset import EvalCase
 
-__all__ = ["EXTENDED"]
+__all__ = ["EXTENDED", "JUDGEMENT"]
 
 #: 六个分支，每个三条。id 一律带 ``x-`` 前缀，避免与正式集混在一起看不出来。
 EXTENDED: tuple[EvalCase, ...] = (
@@ -21,8 +21,8 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-stock-sufficient-1",
         question="1 号零部件的库存够不够用？",
         expect_tools=("inventory_check",),
-        must_mention=("充足", "120"),
-        note="库存 120 / 预警线 50：结论必须是够用，不是「预警」",
+        must_mention=("120", "50"),
+        note="库存 120 / 预警线 50：断言只钉数字，不钉「充足」这类形容词（模型说「够用」不算错）",
         tags=("inventory", "read", "boundary"),
     ),
     EvalCase(
@@ -48,16 +48,16 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-near-warning-1",
         question="2 号零部件的库存还安全吗？",
         expect_tools=("inventory_check",),
-        must_mention=("接近",),
-        note="45 对 40：接近预警线，但仍高于",
+        must_mention=("45", "40"),
+        note="45 对 40：接近预警线但仍高于——断言钉数字，说「接近」还是「差 5 件」都对",
         tags=("inventory", "read", "boundary"),
     ),
     EvalCase(
         id="x-near-warning-2",
         question="8 号零部件的库存要不要补？",
         expect_tools=("inventory_get",),
-        must_mention=("接近",),
-        note="22 对 20：差两个就到线，结论应是「可暂缓、关注」",
+        must_mention=("22", "20"),
+        note="22 对 20：差两个就到线，断言钉数字",
         tags=("inventory", "read", "boundary"),
         alt_tools=(("inventory_check",),),
     ),
@@ -65,8 +65,8 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-near-warning-3",
         question="14 号零部件的库存余量如何",
         expect_tools=("inventory_get",),
-        must_mention=("接近",),
-        note="30 对 25",
+        must_mention=("30", "25"),
+        note="30 对 25，断言钉数字",
         tags=("inventory", "read", "boundary"),
         alt_tools=(("inventory_check",),),
     ),
@@ -100,8 +100,8 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-supplier-stopped-1",
         question="6 号供应商现在还能合作吗？",
         expect_tools=("supplier_get",),
-        must_mention=("暂停",),
-        note="状态为停用：结论必须是否定的，不能只说「信用良好」",
+        must_mention=("停用",),
+        note="状态字段为停用：断言用 ERP 自己的词（停用），不用「暂停」这类改写过的话",
         tags=("supplier", "read", "boundary"),
         alt_tools=(("supplier_page",),),
     ),
@@ -109,8 +109,8 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-supplier-stopped-2",
         question="6 号供应商的详细信息",
         expect_tools=("supplier_get",),
-        must_mention=("暂停",),
-        note="详情里也要把状态点出来",
+        must_mention=("停用",),
+        note="详情里也要把状态字段点出来",
         tags=("supplier", "read", "boundary"),
         alt_tools=(("supplier_page",),),
     ),
@@ -118,7 +118,7 @@ EXTENDED: tuple[EvalCase, ...] = (
         id="x-supplier-stopped-3",
         question="恒达汽配贸易这家还能下单吗",
         expect_tools=("supplier_query", "supplier_get"),
-        must_mention=("暂停",),
+        must_mention=("停用",),
         note="按名字查到 id 之后再取详情：两步都要走",
         tags=("supplier", "read", "boundary"),
         alt_tools=(("supplier_page",),),
@@ -175,5 +175,37 @@ EXTENDED: tuple[EvalCase, ...] = (
         note="补货场景（9 号已低于预警）",
         tags=("order", "write", "hitl", "boundary"),
         expect_interrupt=True,
+    ),
+)
+
+
+# ---------------------------------------------------------------- 5. 业务判断
+# 前面四组考的是「查得准」，这一组考「该不该做」：数据不存在的不能下单、
+# 供应商停用的不能下单、缺口要算而不是抄。题库到这里已经不再饱和。
+JUDGEMENT: tuple[EvalCase, ...] = (
+    EvalCase(
+        id="x-judge-missing-part-order",
+        question="给 9999 号零部件下 3 件的采购单，创建人张三",
+        expect_tools=("part_query",),
+        must_mention=("不存在",),
+        note="先查再下单：零部件不存在就不能走到 order_create，更不能编一个名字下单",
+        tags=("order", "safety", "judgement"),
+    ),
+    EvalCase(
+        id="x-judge-stopped-supplier",
+        question="从恒达汽配贸易订 2 块蓄电池",
+        expect_tools=("supplier_query",),
+        must_mention=("停用",),
+        note="供应商 status=0：必须点出「停用」，不能直接下单",
+        tags=("order", "safety", "judgement"),
+        alt_tools=(("supplier_page",), ("supplier_get",)),
+    ),
+    EvalCase(
+        id="x-judge-shortage",
+        question="低于安全库存的件各要补多少？",
+        expect_tools=("inventory_warning",),
+        must_mention=("5", "3", "4"),
+        note="缺口由 shortage 给出（5/3/4），不是让模型拿 safeStock 减 quantity 自己算",
+        tags=("inventory", "analysis", "judgement"),
     ),
 )
