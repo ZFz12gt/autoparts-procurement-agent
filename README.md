@@ -53,7 +53,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 | 沙箱工作区 | 按用户分目录的跨轮草稿区，挂到容器 `/work`：模型可以「写脚本 → 跑 → 改一行 → 再跑」，容器仍然一次性 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
 | 回合 trace | 每次对话一条记录：阶段、工具耗时、评审结论；`GET /api/traces` 可查，见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。另有结构化埋点 `event()` / `@measured()`（`memory.inject`、`memory.refresh`、`memory.update` 等），配 `LANGFUSE_*` 且装了 `langfuse` 包时整轮上报 |
-| 评测 | 业务 18 条 + 边界 18 条、记忆召回、技能渐进披露、trace 汇总四套；见 [backend/evals/README.md](backend/evals/README.md) |
+| 评测 | 业务 19 条 + 边界 18 条 + 判断题 3 条（写操作代跑审批闭环，断言看 ERP 流水与订单表）、记忆召回、技能渐进披露、trace 汇总、性能压测；见 [backend/evals/README.md](backend/evals/README.md) |
 
 ## 架构
 
@@ -199,7 +199,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | --- | --- |
 | `backend/evals/perf/results/summary.md` | 长会话为什么在第 9 轮报废，修完省了多少（N² → 线性） |
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
-| `backend/evals/business/results/live-20261213-153648/` | 真模型 39 条：通过率、耗时、token、每条成本、红的是哪几条 |
+| `backend/evals/business/results/live-20261213-174323/` | 真模型 40 条全量（含审批闭环与结构化断言）：通过率、耗时、token、每条成本、工具调用打了几个 |
 
 第三条里每次跑红的那几条逐条分类了（行为不对 / 断言不对 / 措辞不对），见
 [`backend/evals/business/README.md`](backend/evals/business/README.md)。
