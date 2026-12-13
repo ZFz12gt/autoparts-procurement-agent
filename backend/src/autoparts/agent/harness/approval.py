@@ -188,6 +188,10 @@ class ApprovalMiddleware(AgentMiddleware):
         if pending is None:
             return await handler(request)
 
+        blocked = await _precheck(request)
+        if blocked is not None:
+            return blocked
+
         allowed = self.allowed_for(pending.tool)
         raw = interrupt(pending.payload(allowed))
         decision = parse_decision(raw)
@@ -210,6 +214,38 @@ class ApprovalMiddleware(AgentMiddleware):
 
         logger.info("审批被拒：%s", pending.tool)
         return _denied(tool_call, pending)
+
+
+async def _precheck(request: Any) -> ToolMessage | None:
+    """审批之前的只读预检：能确定的拒绝就别弹给审批人。
+
+    典型场景是「给不存在的零部件下单」和「供应商已停用」。人在审批卡上看不出这两点
+    （卡上只有件号和一个数字），批准之后才被 ERP 拒，等于白点一次。预检把判断提前到
+    弹卡之前，结论直接回给模型，它就能照实回答用户。
+
+    只有工具自己挂了 ``precheck`` 才跑；抛异常一律放行到审批——预检是优化，不是安全边界，
+    安全边界仍然是 ``APPROVAL_TOOLS`` 白名单。
+    """
+    precheck = getattr(request.tool, "precheck", None)
+    if precheck is None:
+        return None
+    tool_call = request.tool_call
+    arguments = tool_call.get("args") or {}
+    try:
+        text = await precheck(arguments if isinstance(arguments, Mapping) else {})
+    except Exception as exc:
+        logger.warning(
+            "precheck for %s failed, fall through to approval: %s", tool_call.get("name"), exc
+        )
+        return None
+    if text is None:
+        return None
+    logger.info("预检未通过，跳过审批：%s", tool_call.get("name"))
+    return ToolMessage(
+        content=text,
+        tool_call_id=str(tool_call.get("id", "")),
+        status="error",
+    )
 
 
 def _denied(tool_call: Mapping[str, Any], pending: ApprovalRequest, why: str = "") -> ToolMessage:

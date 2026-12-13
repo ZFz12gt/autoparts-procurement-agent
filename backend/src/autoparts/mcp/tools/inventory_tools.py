@@ -111,6 +111,8 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
     ) -> ToolResult:
         """库存盘点：传 part_id 看单个零部件的跨批次汇总，留空看全库总览。
 
+        **一次调用就够**：返回里带品名、各批次数量、安全线、缺口，不需要先 part_query 确认件。
+
         回答「这件还能做多少台」「是不是该补货」时传 part_id，别用单条库存记录下结论：
         同一零部件往往分散在多个批次，只看一条会低估或缺货。
         回答「仓库整体情况怎么样」时留空：返回**按分类汇总**（固定 6 行）+ 全局缺口合计。
@@ -123,9 +125,16 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
         pid = param_id("part_id", part_id)
         selected = tuple(row for row in rows if row.part_id == pid)
         if not selected:
+            # 分清「件不存在」和「件存在但没入过库」：前者要换入口，后者就是一个结论。
+            part = await deps.parts.get(pid)
+            if part is None:
+                raise ParamError(
+                    f"零部件 {pid} 不存在",
+                    hint="ID 错了：用 part_search 按品名找真实 ID；不要拿不存在的 ID 继续查",
+                )
             raise ParamError(
-                f"零部件 {pid} 没有任何库存记录",
-                hint="先确认零部件 ID 正确（part_search / part_page），再查库存",
+                f"零部件 {pid}（{part.name}）没有任何库存记录",
+                hint="这个件还没入过库：直接告诉用户「暂无库存」，不用再查别的工具",
             )
         return ToolResult.success(stock_summary(pid, list(selected)))
 

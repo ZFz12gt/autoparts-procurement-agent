@@ -36,7 +36,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 
 | 能力 | 说明 |
 | --- | --- |
-| 23 个 MCP 工具 | 零部件 5 / 供应商 5 / 库存 6 / 订单 7（另有 1 个 `server_info` 排障用） |
+| 23 个 MCP 业务工具 | 零部件 5 / 供应商 5 / 库存 6 / 订单 7；另有 2 个不交给模型：`server_info`（排障）、`order_draft_check`（审批前预检） |
 | 工具结果预算 | 超预算先压行数、再截长字符串、最后给预览；每一级都不破坏 JSON，并把**全量结果落盘**、信封里用 `artifacts` 给路径（配 `TOOL_RESULT_DUMP_DIR` 才开） |
 | 四阶段 Harness | 规划 → 执行 → 审查 → 完成，阶段是**图状态**，前端进度条读它 |
 | 人工审批（HITL） | 8 个写工具执行前 `interrupt`，等人批准；拒绝不抛异常，模型能向用户解释。可写子 Agent 的写操作走同一张审批卡，YAML 的 `interrupt_on.<工具>.allowed_decisions` 可按工具收窄按钮（approve/reject/edit） |
@@ -61,7 +61,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 flowchart TB
     Web["前端 Next.js<br/>SSE 解析 / 阶段条 / 工具卡片 / 审批卡 / 表单 / 图表"]
     API["api · 入站适配器<br/>FastAPI + SSE + 会话存储"]
-    MCP["mcp · 入站适配器<br/>FastMCP Server（23 个工具）"]
+    MCP["mcp · 入站适配器<br/>FastMCP Server（23 个业务工具）"]
     Agent["agent · 应用编排<br/>create_agent + 中间件 + 提示词 + 子 Agent"]
     Infra["infrastructure · 出站适配器<br/>ERP HTTP 客户端 / 假 ERP"]
     Domain["domain · 纯领域<br/>实体 / 不变量 / 端口 / 视图"]
@@ -181,7 +181,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 
 | 文件 | 代表的做法 |
 | --- | --- |
-| `tests/contract/test_tool_contract.py` | 契约：23 个工具的信封、schema、失败兜底长得一样 |
+| `backend/tests/contract/test_tool_contract.py` | 契约：23 个业务工具的信封、schema、失败兜底长得一样 |
 | `tests/integration/test_chat_stream.py` | 全链路：不 mock 仓储，只换网络（进程内 HTTP）与数据库 |
 | `tests/unit/agent/test_review_gate.py` | 断言**调用了几次模型**而不是返回值——成本保证靠它 |
 | `tests/unit/agent/test_hybrid_routing.py` | 规则优先、模型兜底的判定边界 |
@@ -199,7 +199,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | --- | --- |
 | `backend/evals/perf/results/summary.md` | 长会话为什么在第 9 轮报废，修完省了多少（N² → 线性） |
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
-| `backend/evals/business/results/live-20261213-195339/` | 真模型 40 条全量（含审批闭环、结构化断言、乱调占比）：通过率、耗时、token、每条成本 |
+| `backend/evals/business/results/live-20261213-201904/` | 真模型 40 条全量（含审批闭环、结构化断言、乱调占比）：通过率、耗时、token、每条成本 |
 
 第三条里每次跑红的那几条逐条分类了（行为不对 / 断言不对 / 措辞不对），见
 [`backend/evals/business/README.md`](backend/evals/business/README.md)。

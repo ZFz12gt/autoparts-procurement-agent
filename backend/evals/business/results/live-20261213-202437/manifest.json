@@ -1,0 +1,31 @@
+{
+  "mode": "live",
+  "saved_at": "2026-12-13T20:24:37",
+  "cases": 40,
+  "passed": 40,
+  "pass_rate": 1.0,
+  "judge": "工具命中 + 关键词 + 结构化断言（ERP 写流水 / 订单表 / 中断载荷）",
+  "approval_loop": "approve / reject 由评测代跑；只验「停住」的案例不进订单表断言",
+  "case_timeout_seconds": 180.0,
+  "scope": "真模型 + 进程内假 ERP + 内存 checkpointer；不含 HTTP/SSE/评审重做层",
+  "dataset_sha256": "eb3f00d6475a1edf339d1b50890cf7b365059285808406bb4e2cff0dfbb1cc83",
+  "harness_sha256": {
+    "dataset.py": "3badb7934a88b3d64fa5ab05bbdd093af56de8b1846bb592fa51bed5a9a32cc0",
+    "extended.py": "8d6a5d5412caa971d07ebc4cd2eb6ffb5adc43a999a37673367a3a415383e62c",
+    "scoring.py": "548a5c15fe852e192cb69fee2eb29ba458f6da25c42d1bec65f80b72f1d0db8e",
+    "checks.py": "742af57cda96f343cbfd4c1fd352aa3db75bdcaf70a9e6dabaad3222e5721314",
+    "fakes.py": "541cf81df0b9dc39d755c116d62bf57de1c3f010b45f2e5615171d62f95bd152",
+    "metrics.py": "4c728554c8dfcaefd7017454ee7d0731296f8ebc5011e2565096f18fee63aae5",
+    "report.py": "b23406b9c007989bbab42a0873150d48e1afc16e81d07fa25fc0dd5c2d3f8795",
+    "run.py": "4c36057f58ba968a315965efbdf1d215c0d1f1bfde33035c99dc448f84f44024"
+  },
+  "git": {
+    "commit": "a9af690778a8ff7457607e021d340c6f3e3b510c",
+    "dirty": true,
+    "dirty_files": 15
+  },
+  "usage": {
+    "input_tokens": 617609,
+    "output_tokens": 12571
+  }
+}

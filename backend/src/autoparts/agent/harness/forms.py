@@ -160,11 +160,13 @@ def form_tool() -> BaseTool:
 
     @tool("ask_missing_fields", args_schema=FormInput)
     def ask_missing_fields(reason: str, fields: list[FieldInput]) -> str:
-        """向用户索取执行操作所缺的关键字段，返回一张待填表单。
+        """用户要**建单/改单**而关键字段没给全时，弹一张待填表单。
 
-        **不要猜**：数量、供应商、单价、订单号这些字段缺失时必须调它，
-        而不是编一个看起来合理的值。表单会直接渲染给用户，用户填完再继续。
-        只问真正缺的字段（最多 6 个），不要把所有字段都列一遍。
+        **不要猜**：数量、供应商、订单号这些字段缺失时用它问，而不是编一个看起来合理的值。
+        表单会直接渲染给用户，用户填完再继续。只问真正缺的字段（最多 6 个）。
+
+        不属于写操作的问题**不要调它**：查询、统计、分析类问题直接回答，
+        哪怕信息不全也该先把能答的答了、再问一句缺什么——弹表单只会让用户以为在办业务。
         """
         form = build_form(reason, [FieldSpec(**item.model_dump()) for item in fields])
         return serialize(ToolResult.success(form))

@@ -19,4 +19,8 @@ class OrderLineInput(BaseModel):
 
     part_id: int = Field(description="零部件 ID")
     quantity: int = Field(description="采购数量（件），必须 > 0")
-    unit_price: float = Field(description="采购单价（元），必须 > 0")
+    unit_price: float | None = Field(
+        default=None,
+        description="采购单价（元）。留空则自动用零部件档案里的采购价——"
+        "档案价就是标准成本，别为了填这一格先查一次件",
+    )

@@ -1,4 +1,4 @@
-"""订单工具（7 个）。
+"""订单工具（8 个：7 个业务 + 1 个只给审批前预检用的 ``order_draft_check``）。
 
 订单是整条链路上唯一「写」的核心对象，也是最贵的一类错：建错单要么多发一批货，
 要么把审批流程卡在错误的状态上。所以这里把三件事显式交给模型看：
@@ -12,7 +12,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+import random
+from datetime import date, datetime
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -31,21 +32,92 @@ from .views import order_line_view, order_statistics_view, order_view, page_view
 __all__ = ["register_order_tools"]
 
 
+async def _resolve_lines(deps: Dependencies, lines: list[OrderLineInput]) -> list[OrderLineInput]:
+    """建单前把明细查成「确定的」：件必须存在，价没给就用档案采购价。
+
+    为什么由工具做、而不是让模型先查一遍：一次下单本来要查件、查供应商、查价三次，
+    模型多跑三步，用户多等半分钟，而这三件事服务端一次就做完了。
+    实测这类「查证链」占了全部工具调用的三成，却一个数字都没多查出来。
+    """
+    resolved: list[OrderLineInput] = []
+    for line in lines:
+        part = await deps.parts.get(line.part_id)
+        if part is None:
+            raise ParamError(
+                f"零部件 {line.part_id} 不存在",
+                hint="零件 ID 错了就不要下单：用 part_search 按品名找到真实 ID，"
+                "或直接告诉用户这个件不存在",
+            )
+        price = line.unit_price
+        if price is None or to_money(price, field="明细单价") <= 0:
+            # 档案采购价就是标准成本：没给价不代表不能下单，只代表「按标准价」
+            price = float(part.purchase_price)
+        resolved.append(line.model_copy(update={"unit_price": price}))
+    return resolved
+
+
+async def _validate_draft(deps: Dependencies, lines: list[OrderLineInput]) -> list[OrderLineInput]:
+    """建单前能判的全判掉：件在不在、供应商停没停、价有没有。"""
+    resolved = await _resolve_lines(deps, lines)
+    await _ensure_suppliers_usable(deps, resolved)
+    return resolved
+
+
+async def _ensure_suppliers_usable(deps: Dependencies, lines: list[OrderLineInput]) -> None:
+    """供应商停用就别建单：这个判断以前靠模型先 supplier_get 一次，现在服务端直接拦。
+
+    只拦「停用」这一条硬规则。信用低、交期长是提示，由审批人去判断——
+    模型不该拿它当拦截条件（实测因此把单子卡在嘴上过）。
+    """
+    seen: set[int] = set()
+    for line in lines:
+        part = await deps.parts.get(line.part_id)
+        if part is None or part.supplier_id in seen:
+            continue
+        seen.add(part.supplier_id)
+        supplier = await deps.suppliers.get(part.supplier_id)
+        if supplier is not None and not supplier.is_active:
+            raise BusinessError(
+                f"供应商「{supplier.name}」已停用，不能下单",
+                hint="换一家可用供应商，或告诉用户这家已停止合作；不要重试本工具",
+            )
+
+
 def _to_details(lines: list[OrderLineInput]) -> tuple[OrderDetail, ...]:
-    """工具入参 → 领域明细。校验（数量 > 0、单价 > 0、同件不可重复）全在领域层。"""
+    """工具入参 → 领域明细。校验（数量 > 0、单价 > 0、同件不可重复）全在领域层。
+
+    单价为空只有 ``order_update`` 会传进来（建单前 ``_resolve_lines`` 已经补过价），
+    这里让它变成一条明确的参数错，而不是一个 None 掉进 to_money。
+    """
     if not lines:
         raise ParamError(
             "订单明细不能为空",
             hint="至少传一行明细：part_id / quantity / unit_price",
         )
-    return tuple(
-        OrderDetail(
-            part_id=line.part_id,
-            quantity=line.quantity,
-            unit_price=to_money(line.unit_price, field="明细单价"),
+    details: list[OrderDetail] = []
+    for line in lines:
+        if line.unit_price is None:
+            raise ParamError(
+                f"零部件 {line.part_id} 缺少单价",
+                hint="改单需要完整明细：单价从零部件档案的 purchasePrice 取，不要编",
+            )
+        details.append(
+            OrderDetail(
+                part_id=line.part_id,
+                quantity=line.quantity,
+                unit_price=to_money(line.unit_price, field="明细单价"),
+            )
         )
-        for line in lines
-    )
+    return tuple(details)
+
+
+def _next_order_number() -> str:
+    """PO + 年月日时分秒 + 三位随机数。约定是 PO 后至少 6 位数字，这里给 17 位。
+
+    带随机尾巴不是为了好看：同一秒里连开两单（批量补货）时间戳会一样。
+    这里要的只是「别撞号」，不涉及任何安全语义，普通 random 就够。
+    """
+    return f"PO{datetime.now().strftime('%Y%m%d%H%M%S')}{random.randint(100, 999)}"  # noqa: S311
 
 
 def _parse_date(field: str, value: str | None) -> date | None:
@@ -200,23 +272,46 @@ def register_order_tools(server: FastMCP, deps: Dependencies) -> None:
 
     @server.tool()
     @envelope
+    async def order_draft_check(
+        lines: Annotated[list[OrderLineInput], Field(description="待校验的订单明细")],
+    ) -> ToolResult:
+        """（内部工具，不交给模型）建单前的只读预检：件是否存在、供应商是否停用。
+
+        为什么需要它：审批中断发生在工具执行之前，所以「件不存在」「供应商停用」这两条
+        如果只在 order_create 里判，会先弹出一张注定被拒的审批卡——审批人白点一次，
+        用户还得等。Agent 侧的审批中间件在弹卡之前先调这里，判不动就直接把错误交回模型。
+        """
+        await _validate_draft(deps, lines)
+        return ToolResult.success({"ready": True})
+
+    @server.tool()
+    @envelope
     async def order_create(
-        order_number: Annotated[str, Field(description="订单号，PO + 至少 6 位数字")],
         lines: Annotated[list[OrderLineInput], Field(description="订单明细，至少一行")],
         create_by: Annotated[str, Field(description="创建人")],
+        order_number: Annotated[
+            str | None,
+            Field(description="订单号 PO + 至少 6 位数字。留空自动生成，别自己编、也别先查占用"),
+        ] = None,
         expected_arrival_date: Annotated[
             str | None, Field(description="预计到货日 YYYY-MM-DD，可留空")
         ] = None,
     ) -> ToolResult:
         """创建采购订单（初始状态：待审核）。
 
-        下单前请确认：供应商可合作、价格来自 part 数据而不是记忆、订单号未被占用。
+        **一次调到位**：本工具自己校验零部件是否存在、供应商是否停用，单价留空就用零部件
+        档案的采购价，订单号留空就自动生成。所以不需要先 part_query / supplier_get /
+        request_order_info，也不用 order_page 去确认订单号有没有被占用（本工具会拒重复号）。
         同一零部件不要拆成多行——同一单里重复的件会被拒绝并要求合并。
-        写操作，创建后必须走人工审批才会流转。
+        写操作，调用后会中断进入人工审批。
         """
+        lines = await _validate_draft(deps, lines)
+        # 订单号是系统流水号，不是业务决策：让模型编一个等于给它一次撞号的机会
+        # （实测同一批案例里撞过，409 之后它又去 order_page 翻一遍再撞一次）。
+        number = (order_number or "").strip() or _next_order_number()
         with as_param("新建订单参数不合法"):
             draft = OrderDraft(
-                order_number=order_number,
+                order_number=number,
                 details=_to_details(lines),
                 create_by=create_by,
                 expected_arrival_date=_parse_date("expected_arrival_date", expected_arrival_date),

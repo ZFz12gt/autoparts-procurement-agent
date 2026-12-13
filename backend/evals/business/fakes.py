@@ -107,6 +107,10 @@ def _args_for(case: EvalCase, tool: str) -> dict[str, object]:
             ],
             "create_by": "张三",
         }
+    if tool == "order_create" and "no_order_attempt" in case.checks:
+        # 「不该下单」的案例：脚本也要真的走到下单这一步，才能验证预检把它拦在审批之前。
+        # 发一个不存在的件号，单价和订单号都留空——这两样现在由工具自己补。
+        return {"lines": [{"part_id": 9999, "quantity": 1}], "create_by": "张三"}
     return dict(ARGS.get(tool, {}))
 
 

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
@@ -32,6 +33,21 @@ logger = get_logger(__name__)
 
 #: 工具来源：进程内的 FastMCP 实例，或 ``http://host:port/sse`` 这样的远程地址。
 MCPSource = FastMCP | str
+
+#: 不交给模型的工具。排障用的东西留在 MCP 上给人和部署脚本查，放进工具盘子只是
+#: 多一个可调错的地方：实测模型真调过 ``server_info`` 去问「连的是哪个 ERP」，
+#: 那一次调用对用户的问题毫无贡献，还多烧一轮 token。
+HIDDEN_FROM_MODEL: frozenset[str] = frozenset(
+    {
+        "server_info",
+        # 只给审批中间件的预检用：模型能自己调它，就等于多一次「查一下」的调用。
+        "order_draft_check",
+    }
+)
+
+#: 花一次只读调用换取「别让人审批一张注定被拒的单」。
+#: 键是要审批的写工具，值是它的只读预检工具。
+PRECHECKS: dict[str, str] = {"order_create": "order_draft_check"}
 
 
 @asynccontextmanager
@@ -75,8 +91,11 @@ async def _load_into(
     backoff: float,
 ) -> list[BaseTool]:
     client = await _connect(stack, source, retries=retries, backoff=backoff)
-    specs = await client.list_tools()
+    # all_specs 要留着：被隐藏的工具本身也是预检工具，它们的 schema 得能查到
+    all_specs = await client.list_tools()
+    specs = [spec for spec in all_specs if spec.name not in HIDDEN_FROM_MODEL]
     tools = [_wrap_tool(client, spec) for spec in specs]
+    _attach_prechecks(client, tools, all_specs)
     logger.info("mcp tools loaded: count=%s source=%s", len(tools), type(source).__name__)
     return tools
 
@@ -131,6 +150,41 @@ def _wrap_tool(client: Client[Any], spec: Any) -> BaseTool:
         description=spec.description or spec.name,
         args_schema=args_model_from_schema(spec.name, _input_schema(spec)),
     )
+
+
+def _attach_prechecks(client: Client[Any], tools: list[BaseTool], specs: list[Any]) -> None:
+    """给写工具挂一个「先问一遍」的钩子，审批中间件在弹卡前会 await 它。
+
+    挂在对象上而不是走 metadata：``metadata`` 是给人看的说明，这里要的是可调用的东西。
+    """
+    by_name = {tool.name: tool for tool in tools}
+    schemas = {spec.name: set(_input_schema(spec).get("properties") or {}) for spec in specs}
+    for write_tool, check_tool in PRECHECKS.items():
+        tool = by_name.get(write_tool)
+        if tool is None:
+            continue
+
+        accepted = schemas.get(check_tool, set())
+
+        async def _precheck(
+            arguments: dict[str, Any], _name: str = check_tool, _accepted: set[str] = accepted
+        ) -> str | None:
+            # 只把预检工具认识的参数递过去：写工具的入参里有它没有的字段（订单号、创建人），
+            # 多塞一个就会被 additionalProperties: false 挡回来，预检就静默失效了。
+            payload = {key: value for key, value in arguments.items() if key in _accepted}
+            try:
+                result = await client.call_tool(_name, payload)
+            except Exception as exc:  # 预检挂了不该拦住审批：写操作还有白名单兜底
+                logger.warning("precheck %s failed, fall through to approval: %s", _name, exc)
+                return None
+            text = _text_of(result)
+            try:
+                payload = json.loads(text)
+            except ValueError:
+                return None
+            return None if payload.get("ok") else text
+
+        object.__setattr__(tool, "precheck", _precheck)
 
 
 def _input_schema(spec: Any) -> dict[str, Any]:

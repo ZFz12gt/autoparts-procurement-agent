@@ -115,9 +115,15 @@ BAD_CALLS: dict[str, dict[str, Any]] = {
         "lines": [{"part_id": 0, "quantity": 1, "unit_price": 1.0}],
         "create_by": "采购员甲",
     },
+    # 件 0 不存在：预检和 order_create 都该在碰 ERP 之前就拒掉
+    "order_draft_check": {"lines": [{"part_id": 0, "quantity": 1, "unit_price": 1.0}]},
     "order_update": {"id": 0, "lines": []},
     "order_update_status": {"id": 0, "status": "已审核"},
 }
+
+#: 内部工具：只给审批中间件做预检，不进模型能看到的工具盘子（见 agent/mcp_tools.py）。
+#: 它们是实现细节，不算业务能力，所以不进 DOMAINS。
+INTERNAL_TOOLS: tuple[str, ...] = ("order_draft_check",)
 
 #: 只读、无必填参数的工具：允许用 {} 调用并拿到成功信封。
 PARAMETERLESS_READERS = (
@@ -139,7 +145,7 @@ def test_the_plan_is_23_tools() -> None:
     assert len(business_tools) == 23
     assert len(set(business_tools)) == 23
     # inventory_warning 没有可坏的参数（只读、无入参），由「成功信封」那组用例覆盖
-    assert set(business_tools) == set(BAD_CALLS) | {"inventory_warning"}
+    assert set(business_tools) == (set(BAD_CALLS) | {"inventory_warning"}) - set(INTERNAL_TOOLS)
 
 
 async def test_every_tool_is_registered_once(mcp: Any) -> None:
@@ -147,6 +153,36 @@ async def test_every_tool_is_registered_once(mcp: Any) -> None:
 
     assert len(names) == len(set(names)), "工具名重复：模型会随机调其中一个"
     assert set(names) == set(BAD_CALLS) | {"server_info", "inventory_warning"}
+
+
+async def test_model_never_sees_internal_tools(mcp_server: Any) -> None:
+    """内部工具留在 MCP 上，但不进模型的工具盘子。
+
+    两个不同的理由：``server_info`` 是排障用的，模型问它「连的哪个 ERP」对用户没用；
+    ``order_draft_check`` 是审批中间件的预检，模型能调就等于又多了个「先查一下」的口子。
+    """
+    from autoparts.agent.mcp_tools import HIDDEN_FROM_MODEL, open_tools
+
+    async with open_tools(mcp_server) as tools:
+        names = {tool.name for tool in tools}
+
+    assert not names & set(HIDDEN_FROM_MODEL)
+    assert {"order_create", "supplier_query"} <= names
+
+
+async def test_write_tool_carries_a_precheck_hook(mcp_server: Any) -> None:
+    """写工具得带着预检钩子：审批卡弹出来之前，先把「件不存在 / 供应商停用」判掉。"""
+    from autoparts.agent.mcp_tools import open_tools
+
+    async with open_tools(mcp_server) as tools:
+        by_name = {tool.name: tool for tool in tools}
+        precheck = getattr(by_name["order_create"], "precheck", None)
+
+        assert callable(precheck)
+        blocked = await precheck({"lines": [{"part_id": 0, "quantity": 1}]})
+        # 件 0 不存在：预检必须给出一个能直接回给模型的失败信封，而不是 None（放行）
+        assert blocked is not None and '"ok": false' in blocked.replace('"ok":false', '"ok": false')
+        assert await precheck({"lines": [{"part_id": 1, "quantity": 1}]}) is None
 
 
 async def test_every_tool_has_a_description(mcp: Any) -> None:
