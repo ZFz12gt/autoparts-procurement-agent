@@ -282,6 +282,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="驱动真实对话，记录客户端侧时延")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=1,
+        help="同样的问题跑几轮。n=1 时 p95 就是最大值，多跑几轮分位数才有意义",
+    )
     parser.add_argument("--out", type=Path, default=RESULTS / "last_cases.json")
     parser.add_argument("--reconcile", action="store_true", help="顺便和服务端 trace 对账")
     parser.add_argument("--dry-run", action="store_true", help="不真发请求，只打印会用到的用例")
@@ -291,10 +297,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\n".join(f"- {case}" for case in CASES))
         return 0
 
-    runs = driven(
-        _http_post(args.url, args.timeout),
-        new_session=_http_session(args.url, args.timeout),
-    )
+    runs: list[CaseRun] = []
+    for _ in range(max(1, args.rounds)):
+        runs.extend(
+            driven(
+                _http_post(args.url, args.timeout),
+                new_session=_http_session(args.url, args.timeout),
+            )
+        )
     summary = report(runs)
     problems = reconcile(runs, _fetch_traces(args.url, args.timeout)) if args.reconcile else []
     args.out.parent.mkdir(parents=True, exist_ok=True)

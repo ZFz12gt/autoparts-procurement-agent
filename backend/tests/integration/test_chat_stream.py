@@ -213,6 +213,27 @@ async def test_turn_is_persisted_to_the_session(mcp_server: FastMCP) -> None:
     assert not any(message.type == "tool" for message in session.messages)
 
 
+async def test_trace_carries_model_spans_and_first_token(mcp_server: FastMCP) -> None:
+    """一轮跑完后，落库的 trace 要能回答「慢在哪」：模型调用次数、首 token、耗时占比。
+
+    少了这一块，时延全记到工具头上，而工具通常是最快的那一段。这里断言的是
+    **埋点接进了真实的 astream_events 链路**，不断言具体耗时（那取决于机器）。
+    """
+    async with chat_client(mcp_server, talking_model()) as client:
+        async with client.stream("POST", "/api/chat", json={"message": "查低库存"}) as response:
+            await read_events(response)
+        records = (await client.get("/api/traces")).json()["records"]
+
+    record = records[0]
+    # 两轮模型调用：先决定调工具，再拿结果作答。评审在默认配置里由 grader 走，不算在这里。
+    assert record["modelCalls"] >= 2
+    assert record["firstTokenMs"] is not None
+    assert record["modelTimeRatio"] is not None
+    assert len(record["models"]) == record["modelCalls"]
+    # 脚本模型不回 usage：记 0，但不能因此少了 models 这一栏
+    assert record["inputTokens"] == 0
+
+
 async def test_second_turn_reuses_history(mcp_server: FastMCP) -> None:
     model = talking_model()
     store = InMemoryConversationStore()

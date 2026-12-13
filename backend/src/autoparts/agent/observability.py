@@ -107,6 +107,14 @@ def langfuse_callbacks(settings: Any = None) -> list[Any]:
     """按配置造 Langfuse 回调；没配或没装包就返回空列表。
 
     只做「把回调挂到图上」这一件事：模型/工具/中间件不用知道追踪存在。
+
+    构造签名在 langfuse 2 与 3+ 之间断过一次，两个分支都必须兼容：
+
+    - 2.x：``CallbackHandler(public_key=, secret_key=, host=)``；
+    - 3+/5.x：``CallbackHandler(public_key=)``，secret 与 host 只能从**进程环境变量**读。
+
+    只写一种写法的话，另一种版本的包会直接抛 ``TypeError`` 被下面兜住——
+    于是「配了 key、装了包、追踪依然是空的」，而日志里只有一句 warning。
     """
     resolved = settings
     if resolved is None:
@@ -128,13 +136,27 @@ def langfuse_callbacks(settings: Any = None) -> list[Any]:
         return []
 
     try:
-        handler = handler_cls(
-            public_key=public.get_secret_value(),
-            secret_key=secret.get_secret_value(),
-            host=resolved.langfuse_host,
+        handler = _build_handler(
+            handler_cls, resolved, public.get_secret_value(), secret.get_secret_value()
         )
     except Exception as exc:  # 配置错/网络初始化失败都不该拦住对话
         logger.warning("Langfuse 回调初始化失败，追踪关闭：%s", exc)
         return []
     logger.info("langfuse 追踪已启用：host=%s", resolved.langfuse_host)
     return [handler]
+
+
+def _build_handler(handler_cls: Any, settings: Any, public: str, secret: str) -> Any:
+    """按实际签名选一种构造方式，见 ``langfuse_callbacks`` 的 docstring。"""
+    import inspect
+
+    host = str(settings.langfuse_host or "")
+    if "secret_key" in inspect.signature(handler_cls.__init__).parameters:
+        return handler_cls(public_key=public, secret_key=secret, host=host)
+
+    # 3+/5.x：handler 只收 public_key，secret 与 host 由 client 单例提供。
+    # 所以先建 client——``Langfuse(...)`` 会把实例注册到它自己的全局表里，
+    # handler 再按 public_key 取回它。不能去写 os.environ：本项目配置只走 settings。
+    client_cls = importlib.import_module("langfuse").Langfuse
+    client_cls(public_key=public, secret_key=secret, host=host)
+    return handler_cls(public_key=public)

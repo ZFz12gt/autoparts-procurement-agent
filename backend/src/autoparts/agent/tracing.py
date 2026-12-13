@@ -24,8 +24,10 @@ from typing import Any, Protocol
 from ..shared.log import get_logger
 
 __all__ = [
+    "MAX_MODEL_SPANS",
     "MAX_TOOL_SPANS",
     "InMemoryTraceStore",
+    "ModelSpan",
     "TraceRecorder",
     "TraceStore",
     "route_stats",
@@ -36,6 +38,9 @@ logger = get_logger(__name__)
 #: 一条 trace 里最多记多少个工具调用。超出的只计数，不记名字——防止异常循环撑爆文档。
 MAX_TOOL_SPANS = 40
 
+#: 模型调用的上限同理：一轮里被「想不清楚」拖成几十次调用时，先保住计数。
+MAX_MODEL_SPANS = 40
+
 
 @dataclass(slots=True)
 class ToolSpan:
@@ -43,6 +48,23 @@ class ToolSpan:
     duration_ms: int = 0
     ok: bool = True
     error_type: str | None = None
+
+
+@dataclass(slots=True)
+class ModelSpan:
+    """一次模型调用。
+
+    为什么要单独一类：一轮里 90% 的墙钟时间通常花在模型上（``modelTimeRatio``），
+    只记工具耗时会让「慢」永远指向工具——而工具往往是最快的那一段。
+    token 数一起记，因为「慢」和「贵」经常不是同一个原因。
+    """
+
+    name: str
+    model: str = ""
+    duration_ms: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    ok: bool = True
 
 
 @dataclass(slots=True)
@@ -60,7 +82,12 @@ class TraceRecorder:
     route: dict[str, str] | None = None
     attempts: int = 0
     dropped_tools: int = 0
+    dropped_models: int = 0
+    models: list[ModelSpan] = field(default_factory=list)
+    #: 第一个 token 到用户的时刻。没吐过 token（审批中断、纯报错）就是 None。
+    first_token_ms: int | None = None
     _running: dict[str, tuple[str, float]] = field(default_factory=dict)
+    _running_models: dict[str, tuple[str, float]] = field(default_factory=dict)
 
     def phase(self, phase: str) -> None:
         if not self.phases or self.phases[-1] != phase:
@@ -86,6 +113,35 @@ class TraceRecorder:
             )
         )
 
+    def mark_first_token(self) -> None:
+        """只在第一次调用时记。"""
+        if self.first_token_ms is None:
+            self.first_token_ms = int((time.perf_counter() - self.started) * 1000) or 1
+
+    def model_started(self, run_id: str, name: str) -> None:
+        self._running_models[run_id] = (name, time.perf_counter())
+
+    def model_finished(
+        self, run_id: str, name: str, output: Any = None, *, ok: bool = True
+    ) -> None:
+        """一次模型调用结束。``output`` 只用来读 usage 与模型名，不存正文。"""
+        started = self._running_models.pop(run_id, None)
+        elapsed = int((time.perf_counter() - (started[1] if started else self.started)) * 1000)
+        if len(self.models) >= MAX_MODEL_SPANS:
+            self.dropped_models += 1
+            return
+        usage_in, usage_out, model = _model_facts(output)
+        self.models.append(
+            ModelSpan(
+                name=started[0] if started else name,
+                model=model,
+                duration_ms=elapsed,
+                input_tokens=usage_in,
+                output_tokens=usage_out,
+                ok=ok,
+            )
+        )
+
     def record_failure(self, name: str, error_type: str | None = None) -> None:
         """记一次「被兜底拦下的工具」——它没有 start/end 事件，但同样要进 trace。"""
         if len(self.tools) >= MAX_TOOL_SPANS:
@@ -102,6 +158,8 @@ class TraceRecorder:
 
     def finish(self, *, status: str, error: str | None = None) -> dict[str, Any]:
         """产出可存、可查的一条记录。``status`` 是 done / approval / error / no_answer。"""
+        duration_ms = int((time.perf_counter() - self.started) * 1000)
+        model_ms = sum(span.duration_ms for span in self.models)
         payload: dict[str, Any] = {
             "traceId": self.trace_id,
             "sessionId": self.session_id,
@@ -119,8 +177,27 @@ class TraceRecorder:
             ],
             "toolCount": len(self.tools) + self.dropped_tools,
             "attempts": self.attempts,
-            "durationMs": int((time.perf_counter() - self.started) * 1000),
+            "durationMs": duration_ms,
+            # ---- 模型侧：慢在哪、贵在哪
+            "firstTokenMs": self.first_token_ms,
+            "modelCalls": len(self.models) + self.dropped_models,
+            "inputTokens": sum(span.input_tokens for span in self.models),
+            "outputTokens": sum(span.output_tokens for span in self.models),
+            "modelMs": model_ms,
+            "modelTimeRatio": round(model_ms / duration_ms, 3) if duration_ms else None,
         }
+        if self.models:
+            payload["models"] = [
+                {
+                    "name": span.name,
+                    "model": span.model,
+                    "durationMs": span.duration_ms,
+                    "inputTokens": span.input_tokens,
+                    "outputTokens": span.output_tokens,
+                    "ok": span.ok,
+                }
+                for span in self.models
+            ]
         if self.review is not None:
             payload["review"] = self.review
         if self.route is not None:
@@ -128,6 +205,28 @@ class TraceRecorder:
         if error:
             payload["error"] = error[:300]
         return payload
+
+
+def _model_facts(output: Any) -> tuple[int, int, str]:
+    """从 ``on_chat_model_end`` 的输出里读 usage 与模型名。读不到就是 0。
+
+    两种形状都要认：流式时是 ``AIMessageChunk``（字段在顶层），非流式时是
+    ``LLMResult``（藏在 ``generations[0][0].message``）。只认一种，换模型就会
+    静默变成「这一轮没用 token」。
+    """
+    message = output
+    if getattr(output, "generations", None):
+        message = getattr(output.generations[0][0], "message", None)
+    usage = getattr(message, "usage_metadata", None)
+    metadata = getattr(message, "response_metadata", None)
+    input_tokens = output_tokens = 0
+    if isinstance(usage, dict):
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+    model = ""
+    if isinstance(metadata, dict):
+        model = str(metadata.get("model_name") or metadata.get("model") or "")
+    return input_tokens, output_tokens, model
 
 
 def route_stats(records: list[dict[str, Any]]) -> dict[str, Any]:

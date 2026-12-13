@@ -27,7 +27,10 @@ async def list_traces(
 ) -> dict[str, Any]:
     """最近的回合 trace（新的在前）。
 
-    每条形如：phases、tools[{name,durationMs,ok}]、review、attempts、durationMs。
+    每条形如：phases、tools[{name,durationMs,ok}]、firstTokenMs、modelCalls、
+    inputTokens/outputTokens、models[]、modelTimeRatio、review、attempts、durationMs。
+    模型侧那几栏是为了回答「慢在模型还是慢在工具」：只记工具的耗时时，
+    结论永远是「工具没问题」。
     停在这里的是事实，不是评价——「为什么慢」要人看，工具不该替你下结论。
     """
     items = await context.traces.alist(session_id=session_id, limit=limit)

@@ -1,80 +1,247 @@
 {
   "summary": {
-    "cases": 4,
+    "cases": 12,
     "status": {
-      "done": 3,
-      "approval": 1
+      "done": 9,
+      "approval": 3
     },
     "firstToken": {
-      "avg": 80,
-      "p50": 90,
-      "p95": 96
+      "avg": 1415,
+      "p50": 1635,
+      "p95": 1969
     },
     "total": {
-      "avg": 121,
-      "p50": 112,
-      "p95": 181
+      "avg": 2884,
+      "p50": 3703,
+      "p95": 4998
     },
     "runs": [
       {
         "question": "你好，用一句话说你能做什么",
-        "sessionId": "8dd9a18ae3804587b75434ee3f174ef4",
+        "sessionId": "01c3d66447bd433ab30d54ff8e2ea111",
         "status": "done",
-        "firstTokenMs": 81,
-        "totalMs": 101,
+        "firstTokenMs": 866,
+        "totalMs": 1416,
         "events": {
           "start": 1,
+          "thinking": 2,
           "phase": 3,
-          "token": 3,
+          "token": 27,
           "done": 1
         },
-        "answerChars": 17,
+        "answerChars": 48,
         "toolCalls": 0,
         "error": ""
       },
       {
         "question": "哪些零部件低于安全库存",
-        "sessionId": "3d05b5fe48b84cb392113e41a5e4477a",
+        "sessionId": "c9841a60afbc497ca22f190134f0a5c5",
         "status": "done",
-        "firstTokenMs": 96,
-        "totalMs": 112,
+        "firstTokenMs": 1767,
+        "totalMs": 3903,
         "events": {
           "start": 1,
-          "phase": 3,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 1,
           "tool_start": 1,
+          "tool_result": 1,
           "tool_end": 1,
-          "token": 2,
+          "token": 214,
+          "review": 1,
           "done": 1
         },
-        "answerChars": 14,
+        "answerChars": 347,
         "toolCalls": 1,
         "error": ""
       },
       {
         "question": "按状态汇总一下采购金额，并说明统计口径",
-        "sessionId": "d2305f6839654bd0825ad92d00c6046d",
+        "sessionId": "eddff037048b42bc9afb7892b7b07de7",
         "status": "done",
-        "firstTokenMs": 55,
-        "totalMs": 181,
+        "firstTokenMs": 1969,
+        "totalMs": 5368,
         "events": {
           "start": 1,
-          "phase": 13,
-          "token": 12,
-          "review": 3,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 2,
+          "tool_start": 2,
+          "tool_result": 2,
+          "tool_end": 2,
+          "token": 585,
+          "review": 1,
           "done": 1
         },
-        "answerChars": 17,
-        "toolCalls": 0,
+        "answerChars": 1034,
+        "toolCalls": 2,
         "error": ""
       },
       {
         "question": "给 3 号零部件下 2 件的采购单，创建人张三",
-        "sessionId": "3b55a9b80f4342e381447de7508159bc",
+        "sessionId": "e7f1b135634a472584296a384879c9ec",
         "status": "approval",
-        "firstTokenMs": 0,
-        "totalMs": 90,
+        "firstTokenMs": 806,
+        "totalMs": 1155,
         "events": {
           "start": 1,
+          "thinking": 2,
+          "phase": 2,
+          "token": 15,
+          "approval": 1
+        },
+        "answerChars": 0,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "你好，用一句话说你能做什么",
+        "sessionId": "3db87301b50249b188064baf72a732e7",
+        "status": "done",
+        "firstTokenMs": 820,
+        "totalMs": 1079,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 3,
+          "token": 27,
+          "done": 1
+        },
+        "answerChars": 48,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "哪些零部件低于安全库存",
+        "sessionId": "6dddc27fb473415994299ea1f7cf2a36",
+        "status": "done",
+        "firstTokenMs": 1757,
+        "totalMs": 3703,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 1,
+          "tool_start": 1,
+          "tool_result": 1,
+          "tool_end": 1,
+          "token": 230,
+          "review": 1,
+          "done": 1
+        },
+        "answerChars": 400,
+        "toolCalls": 1,
+        "error": ""
+      },
+      {
+        "question": "按状态汇总一下采购金额，并说明统计口径",
+        "sessionId": "cbe065be58fa4513b8489c917ee51355",
+        "status": "done",
+        "firstTokenMs": 1635,
+        "totalMs": 4681,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 1,
+          "tool_start": 1,
+          "tool_result": 1,
+          "tool_end": 1,
+          "token": 592,
+          "review": 1,
+          "done": 1
+        },
+        "answerChars": 1008,
+        "toolCalls": 1,
+        "error": ""
+      },
+      {
+        "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+        "sessionId": "b1de9598add44b4e95570c9709867169",
+        "status": "approval",
+        "firstTokenMs": 816,
+        "totalMs": 1185,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 2,
+          "token": 12,
+          "approval": 1
+        },
+        "answerChars": 0,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "你好，用一句话说你能做什么",
+        "sessionId": "c766b9cfb5a3424aac511ee0c690dd91",
+        "status": "done",
+        "firstTokenMs": 929,
+        "totalMs": 1146,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 3,
+          "token": 27,
+          "done": 1
+        },
+        "answerChars": 48,
+        "toolCalls": 0,
+        "error": ""
+      },
+      {
+        "question": "哪些零部件低于安全库存",
+        "sessionId": "dbdc675dbea843c4b8bce49182a301ba",
+        "status": "done",
+        "firstTokenMs": 2291,
+        "totalMs": 4211,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 1,
+          "tool_start": 1,
+          "tool_result": 1,
+          "tool_end": 1,
+          "token": 230,
+          "review": 1,
+          "done": 1
+        },
+        "answerChars": 387,
+        "toolCalls": 1,
+        "error": ""
+      },
+      {
+        "question": "按状态汇总一下采购金额，并说明统计口径",
+        "sessionId": "e565423ec5da4de8acb8f439050696b4",
+        "status": "done",
+        "firstTokenMs": 1555,
+        "totalMs": 4998,
+        "events": {
+          "start": 1,
+          "thinking": 2,
+          "phase": 4,
+          "tool_args": 1,
+          "tool_start": 1,
+          "tool_result": 1,
+          "tool_end": 1,
+          "token": 539,
+          "review": 1,
+          "done": 1
+        },
+        "answerChars": 899,
+        "toolCalls": 1,
+        "error": ""
+      },
+      {
+        "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+        "sessionId": "7de8b9ea5c3c4689bd3058613b1299a4",
+        "status": "approval",
+        "firstTokenMs": 0,
+        "totalMs": 1768,
+        "events": {
+          "start": 1,
+          "thinking": 2,
           "phase": 2,
           "approval": 1
         },

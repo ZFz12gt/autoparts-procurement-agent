@@ -1,0 +1,609 @@
+{
+  "generated_at": "2026-12-13T22:51:25",
+  "summary": {
+    "turns": 12,
+    "status": {
+      "approval": 3,
+      "done": 9
+    },
+    "duration": {
+      "avg": 3370,
+      "p50": 3887,
+      "p95": 5352,
+      "max": 5352
+    },
+    "tools": {
+      "order_statistics": 3,
+      "inventory_warning": 3,
+      "read_skill": 1
+    },
+    "toolFailures": {},
+    "toolFailureRate": 0.0,
+    "redundantToolCalls": 0,
+    "model": {
+      "calls": 18,
+      "inputTokens": 182756,
+      "outputTokens": 2867
+    },
+    "modelDuration": {
+      "p50": 1114,
+      "p95": 2771,
+      "max": 2824
+    },
+    "firstToken": {
+      "p50": 1540,
+      "p95": 2254,
+      "max": 2254
+    },
+    "modelTimeRatio": {
+      "p50": 0.906
+    },
+    "routes": {
+      "rule": 12
+    },
+    "reviewRate": 0.75
+  },
+  "records": [
+    {
+      "traceId": "232101d2a6fb",
+      "sessionId": "7de8b9ea5c3c4689bd3058613b1299a4",
+      "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+      "status": "approval",
+      "phases": [
+        "planning",
+        "executing"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1751,
+      "firstTokenMs": null,
+      "modelCalls": 1,
+      "inputTokens": 10238,
+      "outputTokens": 67,
+      "modelMs": 1696,
+      "modelTimeRatio": 0.969,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1696,
+          "inputTokens": 10238,
+          "outputTokens": 67,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "order",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "faeb9bab9901",
+      "sessionId": "e565423ec5da4de8acb8f439050696b4",
+      "question": "按状态汇总一下采购金额，并说明统计口径",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "order_statistics",
+          "durationMs": 13,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 1,
+      "attempts": 1,
+      "durationMs": 4983,
+      "firstTokenMs": 1540,
+      "modelCalls": 2,
+      "inputTokens": 20516,
+      "outputTokens": 561,
+      "modelMs": 3485,
+      "modelTimeRatio": 0.699,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 777,
+          "inputTokens": 10166,
+          "outputTokens": 22,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 2708,
+          "inputTokens": 10350,
+          "outputTokens": 539,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答直接给出按状态汇总的采购金额及统计口径，数据来自工具，算式与结果一致且金额保留两位小数，关键指标与建议均具备。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "analysis",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "20a183670070",
+      "sessionId": "dbdc675dbea843c4b8bce49182a301ba",
+      "question": "哪些零部件低于安全库存",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "inventory_warning",
+          "durationMs": 6,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 1,
+      "attempts": 1,
+      "durationMs": 4174,
+      "firstTokenMs": 2254,
+      "modelCalls": 2,
+      "inputTokens": 20581,
+      "outputTokens": 253,
+      "modelMs": 3116,
+      "modelTimeRatio": 0.747,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1174,
+          "inputTokens": 10174,
+          "outputTokens": 23,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1942,
+          "inputTokens": 10407,
+          "outputTokens": 230,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答列出了低于安全库存的具体批次、库存、安全库存和缺口数量，数据来源标注为库存预警工具，并提示批次统计口径，符合验收标准。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "inventory",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "e2cde2e8b5b0",
+      "sessionId": "c766b9cfb5a3424aac511ee0c690dd91",
+      "question": "你好，用一句话说你能做什么",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "result"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1114,
+      "firstTokenMs": 897,
+      "modelCalls": 1,
+      "inputTokens": 10224,
+      "outputTokens": 27,
+      "modelMs": 1067,
+      "modelTimeRatio": 0.958,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1067,
+          "inputTokens": 10224,
+          "outputTokens": 27,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "default",
+        "review": "false"
+      }
+    },
+    {
+      "traceId": "d7994b0ade5a",
+      "sessionId": "b1de9598add44b4e95570c9709867169",
+      "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+      "status": "approval",
+      "phases": [
+        "planning",
+        "executing"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1169,
+      "firstTokenMs": 801,
+      "modelCalls": 1,
+      "inputTokens": 10235,
+      "outputTokens": 78,
+      "modelMs": 1114,
+      "modelTimeRatio": 0.953,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1114,
+          "inputTokens": 10235,
+          "outputTokens": 78,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "order",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "69ed0530ea82",
+      "sessionId": "cbe065be58fa4513b8489c917ee51355",
+      "question": "按状态汇总一下采购金额，并说明统计口径",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "order_statistics",
+          "durationMs": 13,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 1,
+      "attempts": 1,
+      "durationMs": 4666,
+      "firstTokenMs": 1620,
+      "modelCalls": 2,
+      "inputTokens": 20512,
+      "outputTokens": 614,
+      "modelMs": 3582,
+      "modelTimeRatio": 0.768,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 811,
+          "inputTokens": 10164,
+          "outputTokens": 22,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 2771,
+          "inputTokens": 10348,
+          "outputTokens": 592,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答按状态汇总采购金额并清楚说明统计口径，数据来自工具并做了计算与汇总，算式与结果一致且金额保留两位小数。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "analysis",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "c9f10d1d60cc",
+      "sessionId": "6dddc27fb473415994299ea1f7cf2a36",
+      "question": "哪些零部件低于安全库存",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "inventory_warning",
+          "durationMs": 6,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 1,
+      "attempts": 1,
+      "durationMs": 3689,
+      "firstTokenMs": 1744,
+      "modelCalls": 2,
+      "inputTokens": 20359,
+      "outputTokens": 253,
+      "modelMs": 2538,
+      "modelTimeRatio": 0.688,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 886,
+          "inputTokens": 10063,
+          "outputTokens": 23,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1652,
+          "inputTokens": 10296,
+          "outputTokens": 230,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答直接列出低于安全库存的零部件及缺口数量，数据来源明确为库存预警工具，未编造，满足验收标准。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "inventory",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "77cdeee3c9f6",
+      "sessionId": "3db87301b50249b188064baf72a732e7",
+      "question": "你好，用一句话说你能做什么",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "result"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1063,
+      "firstTokenMs": 804,
+      "modelCalls": 1,
+      "inputTokens": 10018,
+      "outputTokens": 27,
+      "modelMs": 1019,
+      "modelTimeRatio": 0.959,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1019,
+          "inputTokens": 10018,
+          "outputTokens": 27,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "default",
+        "review": "false"
+      }
+    },
+    {
+      "traceId": "700d320c2d38",
+      "sessionId": "e7f1b135634a472584296a384879c9ec",
+      "question": "给 3 号零部件下 2 件的采购单，创建人张三",
+      "status": "approval",
+      "phases": [
+        "planning",
+        "executing"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1140,
+      "firstTokenMs": 792,
+      "modelCalls": 1,
+      "inputTokens": 10029,
+      "outputTokens": 81,
+      "modelMs": 1085,
+      "modelTimeRatio": 0.952,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1085,
+          "inputTokens": 10029,
+          "outputTokens": 81,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "order",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "e708cf7ee77a",
+      "sessionId": "eddff037048b42bc9afb7892b7b07de7",
+      "question": "按状态汇总一下采购金额，并说明统计口径",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "order_statistics",
+          "durationMs": 16,
+          "ok": true,
+          "errorType": null
+        },
+        {
+          "name": "read_skill",
+          "durationMs": 16,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 2,
+      "attempts": 1,
+      "durationMs": 5352,
+      "firstTokenMs": 1953,
+      "modelCalls": 2,
+      "inputTokens": 20411,
+      "outputTokens": 642,
+      "modelMs": 3918,
+      "modelTimeRatio": 0.732,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1094,
+          "inputTokens": 9913,
+          "outputTokens": 57,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 2824,
+          "inputTokens": 10498,
+          "outputTokens": 585,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答按状态汇总了采购金额，说明了数据来源与统计口径，计算一致且金额保留两位小数。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "analysis",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "e63f55910319",
+      "sessionId": "c9841a60afbc497ca22f190134f0a5c5",
+      "question": "哪些零部件低于安全库存",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "reviewing",
+        "result"
+      ],
+      "tools": [
+        {
+          "name": "inventory_warning",
+          "durationMs": 9,
+          "ok": true,
+          "errorType": null
+        }
+      ],
+      "toolCount": 1,
+      "attempts": 1,
+      "durationMs": 3887,
+      "firstTokenMs": 1752,
+      "modelCalls": 2,
+      "inputTokens": 19859,
+      "outputTokens": 237,
+      "modelMs": 2556,
+      "modelTimeRatio": 0.658,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 891,
+          "inputTokens": 9813,
+          "outputTokens": 23,
+          "ok": true
+        },
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1665,
+          "inputTokens": 10046,
+          "outputTokens": 214,
+          "ok": true
+        }
+      ],
+      "review": {
+        "verdict": "satisfied",
+        "attempt": 1,
+        "reason": "回答直接列出了低于安全库存的零部件及缺口数量，并注明了数据来源为库存预警查询，符合验收标准。"
+      },
+      "route": {
+        "source": "rule",
+        "taskType": "inventory",
+        "review": "true"
+      }
+    },
+    {
+      "traceId": "0fe253677451",
+      "sessionId": "01c3d66447bd433ab30d54ff8e2ea111",
+      "question": "你好，用一句话说你能做什么",
+      "status": "done",
+      "phases": [
+        "planning",
+        "executing",
+        "result"
+      ],
+      "tools": [],
+      "toolCount": 0,
+      "attempts": 0,
+      "durationMs": 1398,
+      "firstTokenMs": 848,
+      "modelCalls": 1,
+      "inputTokens": 9774,
+      "outputTokens": 27,
+      "modelMs": 1266,
+      "modelTimeRatio": 0.906,
+      "models": [
+        {
+          "name": "ChatDeepSeek",
+          "model": "deepseek-v4.1-flash",
+          "durationMs": 1266,
+          "inputTokens": 9774,
+          "outputTokens": 27,
+          "ok": true
+        }
+      ],
+      "route": {
+        "source": "rule",
+        "taskType": "default",
+        "review": "false"
+      }
+    }
+  ]
+}

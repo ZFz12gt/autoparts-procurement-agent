@@ -660,6 +660,7 @@ async def _stream(
                         elif frame.startswith("token:"):
                             text = frame[len("token:") :]
                             if text:  # 空 token 不发：前端会多出一堆无意义的帧
+                                trace.mark_first_token()
                                 buffer.append(text)
                                 yield token_event(text, source)
                         elif frame.startswith("phase:"):
@@ -685,7 +686,9 @@ async def _stream(
             yield thinking_event("end")
 
     turn.answer = "".join(buffer).strip()
-    turn.tool_calls = tool_calls
+    # 累加而不是覆盖：评审打回会重跑 ``_stream``，覆盖会让 done 帧只报最后一次尝试的
+    # 工具数——客户端看到的比服务端 trace 少，两边对账时查不出到底谁错了。
+    turn.tool_calls += tool_calls
     turn.pending = await _pending_of(context, session_id)
 
 
@@ -878,10 +881,16 @@ def _collect(turn: TurnState, event: Mapping[str, Any]) -> None:
 
 
 def _record(trace: TraceRecorder, event: Mapping[str, Any]) -> None:
-    """把工具事件记进 trace。用 run_id 而不是名字配对：同一轮里同名工具会被调多次。"""
+    """把工具与模型事件记进 trace。用 run_id 而不是名字配对：同一轮里同名工具会被调多次。"""
     kind = event.get("event")
     run_id = str(event.get("run_id", ""))
-    if kind == "on_tool_start":
+    if kind == "on_chat_model_start":
+        trace.model_started(run_id, str(event.get("name", "")))
+    elif kind == "on_chat_model_end":
+        trace.model_finished(
+            run_id, str(event.get("name", "")), event.get("data", {}).get("output")
+        )
+    elif kind == "on_tool_start":
         trace.tool_started(run_id, str(event.get("name", "")))
     elif kind == "on_tool_end":
         output = event["data"].get("output")

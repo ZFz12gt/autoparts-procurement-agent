@@ -23,6 +23,11 @@ dependencies = [
     "uvicorn>=0.30",
 ]
 
+[project.optional-dependencies]
+# 追踪是可选能力：没装包/没配 key 时 langfuse_callbacks 返回空列表，照常对话。
+# 装法：uv sync --extra observability
+observability = ["langfuse>=3"]
+
 # 运行期依赖随功能提交逐步引入（一功能一提交），不在初始化时一次性堆满。
 [dependency-groups]
 dev = [

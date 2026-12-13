@@ -36,6 +36,9 @@ __all__ = ["answer", "decide", "serve"]
 
 _ID = 0
 
+#: 替身模型的用量。真模型会回真实数字；这里只要非零，验证的是「用量能一路传到 trace」。
+_USAGE = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+
 
 def decide(text: str, *, has_tools: bool, after_tool: bool) -> dict[str, Any]:
     """一句话决定这一步干什么。抽成纯函数是为了能直接断言。"""
@@ -148,7 +151,11 @@ def _stream(payload: dict[str, Any]) -> list[str]:
             delta = {"content": piece}
             body = {**head, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
             frames.append(f"data: {json.dumps(body, ensure_ascii=False)}\n\n")
-        done = {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        done = {
+            **head,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": _USAGE,
+        }
     else:
         call = {
             "index": 0,
@@ -164,7 +171,11 @@ def _stream(payload: dict[str, Any]) -> list[str]:
             "choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": None}],
         }
         frames.append(f"data: {json.dumps(body, ensure_ascii=False)}\n\n")
-        done = {**head, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+        done = {
+            **head,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+            "usage": _USAGE,
+        }
     frames.append(f"data: {json.dumps(done, ensure_ascii=False)}\n\n")
     frames.append("data: [DONE]\n\n")
     return frames
