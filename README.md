@@ -199,7 +199,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | --- | --- |
 | `backend/evals/perf/results/summary.md` | 长会话为什么在第 9 轮报废，修完省了多少（N² → 线性） |
 | `backend/evals/perf/results/scale.md` | 20 / 2000 / 5000 / 20000 条数据时每个工具要多久 |
-| `backend/evals/business/results/live-20261213-174323/` | 真模型 40 条全量（含审批闭环与结构化断言）：通过率、耗时、token、每条成本、工具调用打了几个 |
+| `backend/evals/business/results/live-20261213-195339/` | 真模型 40 条全量（含审批闭环、结构化断言、乱调占比）：通过率、耗时、token、每条成本 |
 
 第三条里每次跑红的那几条逐条分类了（行为不对 / 断言不对 / 措辞不对），见
 [`backend/evals/business/README.md`](backend/evals/business/README.md)。

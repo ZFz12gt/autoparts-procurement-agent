@@ -125,6 +125,29 @@ def _pending_tools(state: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _pending_kinds(state: Mapping[str, Any]) -> tuple[str, ...]:
+    """中断载荷的种类：``approval`` 是「要不要做」，``order_info`` 是「做的数据不全」。
+
+    两者都能中断，但只有前者能拿 approve/reject 去回——把审批的决定塞给补字段表单，
+    等于让用户点了个按钮却被当成「字段填好了」。所以恢复前必须先看等的是什么。
+    """
+    kinds: list[str] = []
+    for item in state.get("__interrupt__") or ():
+        value = getattr(item, "value", item)
+        if isinstance(value, Mapping) and isinstance(value.get("kind"), str):
+            kinds.append(str(value["kind"]))
+    return tuple(kinds)
+
+
+def _should_resume(case: EvalCase, kinds: tuple[str, ...]) -> bool:
+    """该不该替人按按钮。
+
+    只对「等审批」的中断按。等补字段（order_info）时按 approve 是胡说——那会把一个
+    模型真的走错的分支（该用档案价却去问用户）做成通过。宁可让断言红。
+    """
+    return bool(case.resume) and "approval" in kinds
+
+
 def _tally_usage(messages: Sequence[object], usage: dict[str, int]) -> None:
     """累计 token 用量。只在最后调用一次：恢复后的 state 含整段历史，两段都加会重复计。"""
     for message in messages:
@@ -176,9 +199,10 @@ async def _play(
         messages = list(state["messages"])
         called = _called_tools(messages)
         pending = _pending_tools(state)
+        kinds = _pending_kinds(state)
         interrupted = bool(state.get("__interrupt__"))
         writes_at_interrupt = len(store.journal) - base_journal
-        if interrupted and case.resume:
+        if interrupted and _should_resume(case, kinds):
             state = await _invoke(runtime, Command(resume=case.resume), config, timeout_seconds)
             messages = list(state["messages"])
             called = _called_tools(messages)
@@ -186,6 +210,7 @@ async def _play(
             # order_create」正是要断言的事实。恢复后如果又停了，两轮的载荷合起来看。
             still = _pending_tools(state)
             pending = (*pending, *still) if still else pending
+            kinds = _pending_kinds(state)
             interrupted = bool(state.get("__interrupt__"))
             resumed = case.resume
         _tally_usage(messages, usage)
@@ -444,9 +469,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     timeout: float | None = None
     if args.mode == "live":
         timeout = 180.0
-        results, usage = asyncio.run(
-            run_live(cases_for(args.extended), timeout_seconds=timeout)
-        )
+        results, usage = asyncio.run(run_live(cases_for(args.extended), timeout_seconds=timeout))
     else:
         results = asyncio.run(run(cases_for(args.extended)))
     print(render(results, mode=args.mode))

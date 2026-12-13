@@ -49,6 +49,9 @@ def render(results: Sequence[CaseResult], *, mode: str = "dry-run") -> str:
         f"- 工具精确率 {metrics.tool_precision:.0%} / 召回率 {metrics.tool_recall:.0%}"
         f"（平均每例调 {metrics.avg_tools:.1f} 个）",
         f"- 审批闭环：代跑 {metrics.approvals} 条，仍停在中途 {metrics.interrupted} 条",
+        f"- 重复调用（同一条里同一个工具调多次）：{metrics.repeated_calls} 次",
+        f"- 乱调（期望与允许之外的调用）：{metrics.waste_calls} 次"
+        f"（占全部调用 {metrics.waste_rate:.0%}）",
         f"- 结构化断言：失败 {metrics.failed_checks} 项",
         "",
         "| 案例 | 工具 | 关键词 | 断言 | 耗时 | 结果 |",
@@ -58,7 +61,10 @@ def render(results: Sequence[CaseResult], *, mode: str = "dry-run") -> str:
         lines.append(
             "| {case} | {tools} | {terms} | {checks} | {ms} ms | {verdict} |".format(
                 case=item.case_id,
-                tools="✅" if item.tool_ok else "缺 " + "、".join(item.missing_tools),
+                tools=(
+                    ("✅" if item.tool_ok else "缺 " + "、".join(item.missing_tools))
+                    + (f"（乱调 {len(item.waste_tools)}）" if item.waste_tools else "")
+                ),
                 terms="✅" if item.terms_ok else "缺 " + "、".join(item.missing_terms),
                 checks=(
                     "—"

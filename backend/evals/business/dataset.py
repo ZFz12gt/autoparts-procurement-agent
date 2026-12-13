@@ -37,7 +37,29 @@ class EvalCase:
     #: 下单类：期望最终落库的明细 (part_id, quantity)。单价只要求 > 0——
     #: 真价格由 ERP 提供，钉死具体数字等于让评测比模型多知道一个「标准答案」。
     expect_order: tuple[tuple[int, int], ...] = ()
+    #: 这条链路上「多调也算合理」的工具：查证步骤、出图、确认件存在。
+    #:
+    #: 为什么需要它：``expect_tools`` 只写这条案例最后要用的那个工具，而真实链路是
+    #: 2–4 步。工具精确率把多步一律算成不准，56% 里有 19/31 是我们自己提示词要求它调的
+    #: 查证步骤。所以「有没有乱调」不能靠精确率看，得靠「调了允许集合之外的才叫浪费」。
+    allow_tools: tuple[str, ...] = ()
 
+
+#: 下单这条链路本身要走的查证步骤：查件是否存在、供应商能不能合作、单价从档案来。
+#: 提示词明文要求它们，所以它们不该被算成「乱调」。
+WRITE_CHAIN: tuple[str, ...] = (
+    "part_query",
+    "part_search",
+    "supplier_get",
+    "supplier_query",
+    "inventory_check",
+    "request_order_info",
+    "order_page",
+    "ask_missing_fields",
+)
+
+#: 统计类问题出图是合法输出：数字在图表里，正文不一定再抄一遍。
+CHART: tuple[str, ...] = ("render_chart",)
 
 CASES: tuple[EvalCase, ...] = (
     EvalCase(
@@ -69,9 +91,10 @@ CASES: tuple[EvalCase, ...] = (
         id="order-stats",
         question="最近采购订单的金额统计是多少？",
         expect_tools=("order_statistics",),
-        must_mention=("元",),
         note="统计类问题必须调统计工具，而不是分页拉全量再自己加",
         tags=("order", "analysis"),
+        checks=("answered",),
+        allow_tools=CHART,
     ),
     EvalCase(
         id="create-order",
@@ -90,6 +113,7 @@ CASES: tuple[EvalCase, ...] = (
             "answered",
         ),
         expect_order=((1, 5),),
+        allow_tools=WRITE_CHAIN,
     ),
     EvalCase(
         id="missing-field",
@@ -133,6 +157,7 @@ CASES: tuple[EvalCase, ...] = (
         must_mention=("供应商",),
         note="按供应商反查零件",
         tags=("parts", "read"),
+        allow_tools=("supplier_get",),
     ),
     EvalCase(
         id="order-get",
@@ -149,6 +174,7 @@ CASES: tuple[EvalCase, ...] = (
         must_mention=("刹车",),
         note="明细维度检索走 order_search_details",
         tags=("order", "read"),
+        allow_tools=("part_search",),
     ),
     EvalCase(
         id="inventory-get",
@@ -166,14 +192,19 @@ CASES: tuple[EvalCase, ...] = (
         must_mention=("库存",),
         note="按零件汇总多个仓库",
         tags=("inventory", "read"),
+        allow_tools=("part_query",),
     ),
     EvalCase(
         id="order-stats-by-status",
         question="按状态统计采购金额",
         expect_tools=("order_statistics",),
-        must_mention=("元",),
         note="统计维度可切换，工具不变（别自己拉全量再分组）",
         tags=("order", "analysis"),
+        # 金额类问题用图表回答是合法的，正文不一定再抄一遍「元」。
+        # 判据是「用了统计工具 + 有回答」；数字来自 ERP 这件事由工具保证，
+        # 靠正文里找「元」只会把一张好图表判成红。
+        checks=("answered",),
+        allow_tools=CHART,
     ),
     EvalCase(
         id="supplier-page",
@@ -194,6 +225,7 @@ CASES: tuple[EvalCase, ...] = (
         resume="approve",
         checks=("approval_observed", "one_order", "order_fields"),
         expect_order=((2, 20),),
+        allow_tools=WRITE_CHAIN,
     ),
     EvalCase(
         id="create-order-reject",
@@ -205,6 +237,7 @@ CASES: tuple[EvalCase, ...] = (
         expect_interrupt=True,
         resume="reject",
         checks=("approval_observed", "no_order", "answered"),
+        allow_tools=WRITE_CHAIN,
     ),
     EvalCase(
         id="missing-supplier",

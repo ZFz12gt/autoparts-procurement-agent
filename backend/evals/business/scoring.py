@@ -36,6 +36,8 @@ class CaseResult:
     expected: list[str] = field(default_factory=list)
     missing_tools: list[str] = field(default_factory=list)
     missing_terms: list[str] = field(default_factory=list)
+    #: 调在「期望 ∪ 允许」之外的调用：这才是「乱调」，跟「多步」无关
+    waste_tools: list[str] = field(default_factory=list)
     #: 结构化断言失败项："名字：原因"。全过就是空
     failed_checks: list[str] = field(default_factory=list)
     #: 这条案例是否声明过断言。报告要能区分「没断言」与「断言全过」
@@ -49,6 +51,10 @@ class CaseResult:
     def terms_ok(self) -> bool:
         # 中断的场景没有回答，关键词检查无从谈起：此时只认工具与断言
         return self.interrupted or not self.missing_terms
+
+    @property
+    def waste_ok(self) -> bool:
+        return not self.waste_tools
 
     @property
     def checks_ok(self) -> bool:
@@ -67,6 +73,19 @@ def _matched_expectation(case: EvalCase, tools: list[str]) -> tuple[str, ...] | 
     return None
 
 
+def _waste(case: EvalCase, tools: list[str], matched: tuple[str, ...] | None) -> list[str]:
+    """调在「期望 ∪ 允许 ∪ 等价组」之外的调用。
+
+    这是精确率的替代口径。精确率 = 命中 / 全部调用，任何多步链路都会把它压低
+    （写下单本来就是查件 → 查供应商 → 建单三步），所以它测的是「链路长短」，不是
+    「有没有乱调」。把允许集合减掉，剩下的才是真的浪费。
+    """
+    allowed = set(matched or case.expect_tools) | set(case.allow_tools)
+    for group in case.alt_tools:
+        allowed |= set(group)
+    return [name for name in tools if name not in allowed]
+
+
 def score(
     case: EvalCase,
     *,
@@ -81,6 +100,7 @@ def score(
     """判定一条案例。缺失项都要列出来——报告里要能看出「差在哪一格」。"""
     matched = _matched_expectation(case, tools)
     missing_tools = [] if matched else list(case.expect_tools)
+    waste_tools = _waste(case, tools, matched)
     missing_terms = [term for term in case.must_mention if term not in answer]
     failed_checks: list[str] = []
     if case.checks:
@@ -101,6 +121,7 @@ def score(
         expected=list(matched or case.expect_tools),
         missing_tools=missing_tools,
         missing_terms=missing_terms,
+        waste_tools=waste_tools,
         failed_checks=failed_checks,
         checks_declared=bool(case.checks),
     )

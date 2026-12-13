@@ -1,0 +1,16 @@
+{
+  "cases": 40,
+  "passed": 40,
+  "pass_rate": 1.0,
+  "tool_precision": 0.5633802816901409,
+  "tool_recall": 1.0,
+  "avg_tools": 1.775,
+  "avg_duration_ms": 3364.575,
+  "interrupted": 0,
+  "approvals": 6,
+  "repeated_calls": 3,
+  "waste_calls": 4,
+  "waste_rate": 0.056338028169014086,
+  "failed_checks": 0,
+  "errors": 0
+}

@@ -4,7 +4,7 @@
 
 | 套件 | 命令 | 回答什么 | 要真模型吗 |
 |---|---|---|---|
-| 业务 | `uv run python -m evals.business.run [--extended]` | 每条采购链路调的工具对不对、答案有没有胡编、该写不该写（看 ERP 的流水与订单表） | 跑 dry-run 不用，跑 live 用 |
+| 业务 | `uv run python -m evals.business.run [--extended]` | 每条采购链路调的工具对不对、有没有乱调、答案有没有胡编、该写不该写（看 ERP 的流水与订单表） | 跑 dry-run 不用，跑 live 用 |
 | 记忆 | `uv run python -m evals.memory.run` | 召回有没有把该记的找回来 | 不用 |
 | 技能 | `uv run python -m evals.skills.run` / `python -m evals.skills.lint` | 渐进披露省了多少、能不能挑中该读的技能、技能本身合不合规 | 预算不用，两臂对照用 |
 | trace 汇总 | `uv run python -m evals.observability.collect --url http://127.0.0.1:8000` | 一段时间里失败了什么、慢在哪、路由与评审比例 | 不用 |

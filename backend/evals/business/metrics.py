@@ -34,6 +34,13 @@ class Metrics:
     interrupted: int
     #: 代跑了审批恢复的案例数（approve + reject）
     approvals: int
+    #: 同一条案例里重复调同一个工具的次数。工具精确率会把「多步」也算成不准
+    #: （写下单本来就是查件 → 查供应商 → 建单三步），所以「打转」要单独看这一项。
+    repeated_calls: int
+    #: 调在「期望 ∪ 允许」之外的次数——这才是「乱调」
+    waste_calls: int
+    #: waste_calls / 全部调用
+    waste_rate: float
     #: 结构化断言失败次数（一次案例可能挂多条）
     failed_checks: int
     errors: int
@@ -49,6 +56,9 @@ class Metrics:
             "avg_duration_ms": round(self.avg_duration_ms, 1),
             "interrupted": self.interrupted,
             "approvals": self.approvals,
+            "repeated_calls": self.repeated_calls,
+            "waste_calls": self.waste_calls,
+            "waste_rate": round(self.waste_rate, 3),
             "failed_checks": self.failed_checks,
             "errors": self.errors,
         }
@@ -68,15 +78,19 @@ def component_metrics(results: Sequence[CaseResult]) -> Metrics:
             avg_duration_ms=0.0,
             interrupted=0,
             approvals=0,
+            repeated_calls=0,
+            waste_calls=0,
+            waste_rate=0.0,
             failed_checks=0,
             errors=0,
         )
 
-    expected = called = hit = 0
+    expected = called = hit = waste = 0
     for result in results:
         expected += len(result.expected)
         called += len(result.tools)
         hit += len(set(result.expected) & set(result.tools))
+        waste += len(result.waste_tools)
 
     return Metrics(
         cases=total,
@@ -88,6 +102,9 @@ def component_metrics(results: Sequence[CaseResult]) -> Metrics:
         avg_duration_ms=sum(result.duration_ms for result in results) / total,
         interrupted=sum(1 for result in results if result.interrupted),
         approvals=sum(1 for result in results if result.resumed),
+        repeated_calls=sum(len(result.tools) - len(set(result.tools)) for result in results),
+        waste_calls=waste,
+        waste_rate=waste / called if called else 0.0,
         failed_checks=sum(len(result.failed_checks) for result in results),
         errors=sum(1 for result in results if result.error),
     )

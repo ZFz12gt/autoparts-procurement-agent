@@ -412,6 +412,9 @@ def test_write_cases_declare_a_full_loop() -> None:
         if case.resume == "approve":
             assert case.expect_order, case.id  # 批了就得说清落库该长什么样
             assert "order_fields" in case.checks, case.id
+        # 查证链是提示词要求的，必须写进允许集合，否则会被记成乱调
+        chain = {"part_query", "supplier_get", "request_order_info"}
+        assert chain <= set(case.allow_tools), case.id
 
 
 def test_manifest_records_where_the_numbers_came_from(
@@ -438,3 +441,89 @@ def test_dataset_fingerprint_follows_content_not_file_name() -> None:
     tweaked = provenance((*CASES[:-1], replace(CASES[-1], question="换个问法"))).dataset_sha256
 
     assert base != tweaked  # 改了题目就是另一套题，指纹必须变
+
+
+def test_approval_decision_is_never_fed_to_a_form_interrupt() -> None:
+    """等补字段时不能拿 approve 去回：那是把一个走错的分支做成通过。"""
+    from evals.business.run import _should_resume
+
+    case = _case("create-order")
+
+    assert _should_resume(case, ("approval",)) is True
+    assert _should_resume(case, ("order_info",)) is False
+    assert _should_resume(case, ()) is False
+    assert _should_resume(replace(case, resume=None), ("approval",)) is False
+
+
+# ---------------------------------------------------------------- 乱调（waste）
+#
+# 工具精确率 = 命中 / 全部调用，任何多步链路都会把它压低：写一张单本来就要
+# 查件 → 查供应商 → 补字段 → 建单，精确率最高只能到 25%。所以「有没有乱调」得单独判：
+# 期望、等价组、允许集合之外的那几次才算浪费。
+
+
+def test_extra_calls_on_the_sanctioned_chain_are_not_waste() -> None:
+    """走过查证链的写操作：精确率低是应该的，但一次都不算乱调。"""
+    case = _case("create-order")
+    tools = ["part_query", "supplier_get", "request_order_info", "order_create"]
+
+    result = score(case, tools=tools, answer="已提交", duration_ms=1)
+
+    assert result.waste_tools == []
+    # 精确率照样只有 25%——这正是精确率不能当「乱不乱」用的原因
+    assert len(set(case.expect_tools) & set(tools)) / len(tools) == 0.25
+
+
+def test_calls_outside_the_allowed_set_are_waste() -> None:
+    case = _case("create-order")
+
+    result = score(
+        case,
+        tools=["part_query", "order_create", "supplier_create", "inventory_outbound"],
+        answer="已提交",
+        duration_ms=1,
+    )
+
+    assert result.waste_tools == ["supplier_create", "inventory_outbound"]
+
+
+def test_equivalent_tools_are_not_waste() -> None:
+    """等价组里的工具本来就算对，不能因为「不是首选」被记成乱调。"""
+    case = _case("inventory-get")
+
+    result = score(case, tools=["inventory_check"], answer="42 件", duration_ms=1)
+
+    assert result.waste_tools == []
+
+
+def test_waste_metrics_split_waste_from_volume() -> None:
+    clean = score(
+        _case("create-order"), tools=["part_query", "order_create"], answer="已提交", duration_ms=1
+    )
+    dirty = score(
+        _case("create-order"),
+        tools=["order_create", "supplier_create"],
+        answer="已提交",
+        duration_ms=1,
+    )
+
+    metrics = component_metrics([clean, dirty])
+
+    assert metrics.waste_calls == 1
+    assert metrics.waste_rate == 1 / 4
+    # 精确率仍然是「命中 / 全部调用」，与 waste 不同口径
+    assert metrics.tool_precision == 2 / 4
+
+
+def test_report_shows_waste() -> None:
+    result = score(
+        _case("create-order"),
+        tools=["order_create", "supplier_create"],
+        answer="已提交",
+        duration_ms=1,
+    )
+
+    text = render([result], mode="run")
+
+    assert "乱调" in text
+    assert "乱调 1" in text
