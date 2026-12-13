@@ -24,7 +24,7 @@ from typing import Any, TypeVar
 
 from ...domain.enums import BrandLevel, CreditRating, OrderStatus, PartCategory, SupplierStatus
 from ...domain.errors import DomainError
-from ...domain.inventory import Inventory
+from ...domain.inventory import CategoryStock, Inventory, StockOverview
 from ...domain.order import OrderDetail, OrderDraft, PurchaseOrder
 from ...domain.part import Part, PartDraft
 from ...domain.supplier import Supplier, SupplierDraft
@@ -41,6 +41,7 @@ __all__ = [
     "to_order",
     "to_order_line_view",
     "to_order_statistics",
+    "to_overview",
     "to_page",
     "to_part",
     "to_supplier",
@@ -229,6 +230,27 @@ def to_order_statistics(raw: Mapping[str, Any]) -> OrderStatistics:
             total_orders=_field(raw, "totalOrders", "订单统计"),
             total_amount=_field(raw, "totalAmount", "订单统计"),
             by_status=tuple(breakdown),
+        )
+
+
+def to_overview(raw: Mapping[str, Any]) -> StockOverview:
+    """ERP 的分类汇总 → 领域总览。字段名只在这里出现一次。"""
+    with _as_infrastructure("库存总览", raw):
+        return StockOverview(
+            total_parts=_field(raw, "totalParts", "库存总览"),
+            total_quantity=_field(raw, "totalQuantity", "库存总览"),
+            below_safe=_field(raw, "belowSafe", "库存总览"),
+            total_shortage=_field(raw, "totalShortage", "库存总览"),
+            by_category=tuple(
+                CategoryStock(
+                    category=_field(item, "category", "库存总览"),
+                    parts=_field(item, "parts", "库存总览"),
+                    quantity=_field(item, "quantity", "库存总览"),
+                    below_safe=_field(item, "belowSafe", "库存总览"),
+                    shortage=_field(item, "shortage", "库存总览"),
+                )
+                for item in _field(raw, "byCategory", "库存总览") or ()
+            ),
         )
 
 

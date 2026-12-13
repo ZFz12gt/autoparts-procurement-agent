@@ -6,11 +6,11 @@
 
 from __future__ import annotations
 
-from ...domain.inventory import Inventory
+from ...domain.inventory import Inventory, StockOverview
 from ...shared.pagination import Page, PageQuery
 from .base import get_or_none, unwrap
 from .client import ErpClient
-from .mappers import to_inventory, to_page
+from .mappers import to_inventory, to_overview, to_page
 
 __all__ = ["ErpInventoryRepository"]
 
@@ -31,6 +31,11 @@ class ErpInventoryRepository:
         body = await self._client.get("/api/inventory/check")
         rows = unwrap(body) or ()
         return tuple(to_inventory(row) for row in rows)
+
+    async def overview(self) -> StockOverview:
+        """全库总览。走 ERP 的汇总接口，不把逐行数据拉回来自己加。"""
+        body = await self._client.get("/api/inventory/overview")
+        return to_overview(unwrap(body))
 
     async def list_below_safe(self) -> tuple[Inventory, ...]:
         body = await self._client.get("/api/inventory/warning")

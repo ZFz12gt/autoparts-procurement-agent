@@ -238,6 +238,55 @@ class MockErpStore:
     def inventory_all(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._inventory.values()]
 
+    def inventory_overview(self) -> dict[str, Any]:
+        """全库总览：按分类聚合。
+
+        真实 ERP 都有这种汇总接口，因为没人会把几万行库存甩给调用方自己加。
+        逐行汇总（``inventory_all``）在 2 万条上要 2 秒，这里是固定的 6 行。
+        """
+        buckets: dict[str, dict[str, Any]] = {}
+        total_quantity = 0
+        below_safe = 0
+        total_shortage = 0
+        for row in self._inventory.values():
+            part = self._parts.get(row["partId"]) or {}
+            category = str(part.get("category") or "未分类")
+            bucket = buckets.setdefault(
+                category,
+                {
+                    "category": category,
+                    "partIds": set(),
+                    "quantity": 0,
+                    "belowSafe": 0,
+                    "shortage": 0,
+                },
+            )
+            bucket["partIds"].add(row["partId"])
+            bucket["quantity"] += int(row["quantity"])
+            total_quantity += int(row["quantity"])
+            if row["quantity"] < row["safeStock"]:
+                short = int(row["safeStock"]) - int(row["quantity"])
+                bucket["belowSafe"] += 1
+                bucket["shortage"] += short
+                below_safe += 1
+                total_shortage += short
+        return {
+            "totalParts": len(self._parts),
+            "totalQuantity": total_quantity,
+            "belowSafe": below_safe,
+            "totalShortage": total_shortage,
+            "byCategory": [
+                {
+                    "category": bucket["category"],
+                    "parts": len(bucket["partIds"]),
+                    "quantity": bucket["quantity"],
+                    "belowSafe": bucket["belowSafe"],
+                    "shortage": bucket["shortage"],
+                }
+                for _, bucket in sorted(buckets.items())
+            ],
+        }
+
     def inventory_warning(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._inventory.values() if row["quantity"] < row["safeStock"]]
 

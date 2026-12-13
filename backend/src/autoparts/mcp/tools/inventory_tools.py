@@ -18,7 +18,7 @@ from typing import Annotated, Any
 from fastmcp import FastMCP
 from pydantic import Field
 
-from ...domain.inventory import Inventory
+from ...domain.inventory import Inventory, StockOverview
 from ...shared.envelope import ToolResult, envelope
 from ...shared.errors import ParamError
 from ..deps import Dependencies
@@ -36,14 +36,23 @@ def _group_by_part(rows: tuple[Inventory, ...]) -> list[dict[str, Any]]:
     return [stock_summary(part_id, batches) for part_id, batches in grouped.items()]
 
 
-def _stocktake_view(rows: tuple[Inventory, ...]) -> dict[str, Any]:
-    """全库盘点总览：每个零部件一行汇总，外加全局缺口合计。"""
-    parts = _group_by_part(rows)
+def _overview_view(overview: StockOverview) -> dict[str, Any]:
+    """全库总览视图：分类明细 + 全局合计。固定 6 行，不随零部件数量增长。"""
     return {
-        "records": parts,
-        "total": len(parts),
-        "totalShortage": sum(int(view["shortage"]) for view in parts),
-        "belowSafe": sum(1 for view in parts if view["belowSafe"]),
+        "byCategory": [
+            {
+                "category": row.category,
+                "parts": row.parts,
+                "quantity": row.quantity,
+                "belowSafe": row.below_safe,
+                "shortage": row.shortage,
+            }
+            for row in overview.by_category
+        ],
+        "totalParts": overview.total_parts,
+        "totalQuantity": overview.total_quantity,
+        "belowSafe": overview.below_safe,
+        "totalShortage": overview.total_shortage,
     }
 
 
@@ -113,12 +122,13 @@ def register_inventory_tools(server: FastMCP, deps: Dependencies) -> None:
 
         回答「这件还能做多少台」「是不是该补货」时传 part_id，别用单条库存记录下结论：
         同一零部件往往分散在多个批次，只看一条会低估或缺货。
-        回答「仓库整体情况怎么样」时留空，返回每个零部件一行汇总 + 全局缺口合计；
+        回答「仓库整体情况怎么样」时留空：返回**按分类汇总**（固定 6 行）+ 全局缺口合计。
+        不再逐零部件返回——上万行物料的全库快照谁也读不完。
         只要「快没了的」则用 inventory_warning。
         """
-        rows = await deps.inventory.list_all()
         if part_id is None:
-            return ToolResult.success(_stocktake_view(rows))
+            return ToolResult.success(_overview_view(await deps.inventory.overview()))
+        rows = await deps.inventory.list_all()
         pid = param_id("part_id", part_id)
         selected = tuple(row for row in rows if row.part_id == pid)
         if not selected:

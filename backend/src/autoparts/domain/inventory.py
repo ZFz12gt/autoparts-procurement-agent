@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from .errors import DomainError
 from .validation import require_id, require_int, require_text
 
-__all__ = ["Inventory"]
+__all__ = ["CategoryStock", "Inventory", "StockOverview"]
 
 #: 库位：A-01-03 / B-2-1 / A1-B2 这类分段编码，允许 1~4 段
 _LOCATION = re.compile(r"^[A-Z0-9]{1,4}(-[A-Z0-9]{1,4}){1,3}$")
@@ -101,3 +101,29 @@ class Inventory:
                 f"（{self.part_name} @ {self.batch_no}）"
             )
         return replace(self, quantity=self.quantity - delta)
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryStock:
+    """按分类聚合后的一行。全库盘点用它，而不是逐零部件返回上万行。"""
+
+    category: str
+    parts: int
+    quantity: int
+    below_safe: int
+    shortage: int
+
+
+@dataclass(frozen=True, slots=True)
+class StockOverview:
+    """全库总览：分类明细 + 全局合计。
+
+    数据量一过万，逐零部件返回就是几 MB 的信封，模型读不完、我们也传不动；
+    而「仓库整体什么情况」这个问题本来要的就是分类级别的答案。
+    """
+
+    total_parts: int
+    total_quantity: int
+    below_safe: int
+    total_shortage: int
+    by_category: tuple[CategoryStock, ...]

@@ -137,6 +137,10 @@ def create_app(store: MockErpStore | None = None) -> FastAPI:
     async def inventory_check() -> dict[str, Any]:
         return ok(state.inventory_all())
 
+    @app.get("/api/inventory/overview")
+    async def inventory_overview() -> dict[str, Any]:
+        return ok(state.inventory_overview())
+
     @app.get("/api/inventory/warning")
     async def inventory_warning() -> dict[str, Any]:
         return ok(state.inventory_warning())

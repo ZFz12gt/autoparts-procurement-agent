@@ -18,7 +18,7 @@ from typing import Protocol, runtime_checkable
 
 from ..shared.pagination import Page, PageQuery
 from .enums import OrderStatus, SupplierStatus
-from .inventory import Inventory
+from .inventory import Inventory, StockOverview
 from .order import OrderDetail, OrderDraft, PurchaseOrder
 from .part import Part, PartDraft
 from .supplier import Supplier, SupplierDraft
@@ -71,6 +71,8 @@ class InventoryRepository(Protocol):
     async def page(self, query: PageQuery) -> Page[Inventory]: ...
 
     async def list_all(self) -> tuple[Inventory, ...]: ...
+
+    async def overview(self) -> StockOverview: ...
 
     async def list_below_safe(self) -> tuple[Inventory, ...]: ...
 
