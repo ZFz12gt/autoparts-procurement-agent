@@ -223,9 +223,10 @@ def to_order_statistics(raw: Mapping[str, Any]) -> OrderStatistics:
             if not isinstance(row, Mapping) or "status" not in row or "count" not in row:
                 raise InfrastructureError(
                     f"ERP 返回的订单统计分组格式非法：{row!r}",
-                    hint="期望 [{'status': 0, 'count': 3}] 这样的结构",
+                    hint="期望 [{'status': 0, 'count': 3, 'amount': '300.00'}] 这样的结构",
                 )
-            breakdown.append((row["status"], row["count"]))
+            # amount 可选：有的 ERP 只按状态给数量。缺了就当没有，不拿总数除一除编一个。
+            breakdown.append((row["status"], row["count"], row.get("amount")))
         return OrderStatistics(
             total_orders=_field(raw, "totalOrders", "订单统计"),
             total_amount=_field(raw, "totalAmount", "订单统计"),

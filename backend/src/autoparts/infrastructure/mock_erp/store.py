@@ -410,6 +410,7 @@ class MockErpStore:
         self, *, start: date | None = None, end: date | None = None
     ) -> dict[str, Any]:
         counted = {status: 0 for status in range(5)}
+        amounts = {status: Decimal("0.00") for status in range(5)}
         total_amount = Decimal("0.00")
         orders = 0
         for order in self._orders.values():
@@ -421,11 +422,17 @@ class MockErpStore:
             orders += 1
             counted[order["status"]] += 1
             for detail in order["orderDetail"]:
-                total_amount += _money(detail["unitPrice"]) * detail["quantity"]
+                line = _money(detail["unitPrice"]) * detail["quantity"]
+                total_amount += line
+                amounts[order["status"]] += line
         return {
             "totalOrders": orders,
             "totalAmount": str(total_amount.quantize(Decimal("0.01"))),
-            "byStatus": [{"status": status, "count": count} for status, count in counted.items()],
+            # 金额按状态一起给：只给数量的话，「各状态花了多少」只能靠翻页自己加。
+            "byStatus": [
+                {"status": status, "count": count, "amount": str(_money(amounts[status]))}
+                for status, count in counted.items()
+            ],
         }
 
     def order_create(self, payload: dict[str, Any]) -> dict[str, Any]:

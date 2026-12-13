@@ -2,7 +2,10 @@
 
 采购 Agent 最容易犯的错不是「选贵了」，而是「选了一个不该下这家」：信用 C 级、
 已停用、交期 60 天。所以这里除了搬运字段，还把风险判断算成布尔值直接给出去
-（``isHighRisk`` / ``needsConfirmation``），模型不需要自己比较枚举大小。
+（``isHighRisk`` / ``isSlow`` / ``status``），模型不需要自己比较枚举大小。
+
+只说事实，不说「要不要人工确认」：写操作一律进审批，那个确认就是审批本身。
+把结论也塞给模型，它就会拿它当拦截条件，停在嘴上等用户点头。
 """
 
 from __future__ import annotations
@@ -37,9 +40,11 @@ def register_supplier_tools(server: FastMCP, deps: Dependencies) -> None:
     async def supplier_get(
         id: Annotated[int, Field(description="供应商 ID")],
     ) -> ToolResult:
-        """按 ID 查供应商详情：合作状态、信用等级、交期、件等级、是否必须先人工确认。
+        """按 ID 查供应商详情：合作状态、信用等级、交期、件等级。
 
         下单、比价、判断「能不能换这家」之前都应该先查一次，不要凭记忆。
+        `isHighRisk` / `isSlow` 是**提示**，不是拦截：高风险就照常提交订单，在结论里
+        说明风险，由审批人决定；真正不能下单的只有 `status` 为停用（statusCode=0）。
         """
         supplier_id = param_id("id", id)
         supplier = await deps.suppliers.get(supplier_id)

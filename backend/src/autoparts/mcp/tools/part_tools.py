@@ -50,17 +50,29 @@ def register_part_tools(server: FastMCP, deps: Dependencies) -> None:
     @envelope
     async def part_search(
         name: Annotated[str, Field(description="品名关键词，如「机油滤清器」")],
+        brand: Annotated[
+            str | None,
+            Field(description="品牌，如「博世」。用户提了牌子就一定带上，别靠翻页找"),
+        ] = None,
     ) -> ToolResult:
-        """按品名关键词模糊搜索零部件。
+        """按品名关键词模糊搜索零部件，可再按品牌筛。
 
-        适合「客户说想换空调滤芯」这类只有名称的入口。命中可能很多，
-        结果按 ERP 顺序返回；要精确筛价格/车型请用 part_query 拿到 ID 后逐个看。
+        适合「客户说想换空调滤芯」「有没有博世的刹车片」这类入口。
+        **有品牌就用 brand 一次筛完**：光搜「刹车片」会命中几十条、信封装不下，
+        而翻页补全既贵又多轮——一次带全条件才是对的做法。
+        要精确筛价格/车型，用 part_query 拿到 ID 后逐个看。
         """
         keyword = param_text("name", name, max_length=64)
+        wanted = param_text("brand", brand, max_length=64) if brand else ""
         parts = await deps.parts.search_by_name(keyword)
+        if wanted:
+            # 在已取回的结果里筛：search_by_name 本来就返回全部命中，不额外多打一次 ERP。
+            # 品牌是采购的第一筛选条件，放在这一层而不是逼用户翻几十页。
+            parts = tuple(part for part in parts if wanted in part.brand)
         return ToolResult.success(
             {
                 "keyword": keyword,
+                "brand": wanted or None,
                 "records": [part_view(part) for part in parts],
                 "total": len(parts),
             }

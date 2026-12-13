@@ -62,7 +62,10 @@ class OrderStatistics:
 
     total_orders: int
     total_amount: Decimal
-    by_status: tuple[tuple[OrderStatus, int], ...] = ()
+    #: (状态, 数量, 金额)。金额为 None 表示上游只给了数量——此时不猜，透传给模型。
+    #: 为什么金额要跟着状态一起给：不给的话，「各状态花了多少钱」只能靠翻页自己加，
+    #: 实测模型会连拉五页订单去凑这个数（一次简单统计变成 6 次工具调用）。
+    by_status: tuple[tuple[OrderStatus, int, Decimal | None], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -76,26 +79,29 @@ class OrderStatistics:
 
     @staticmethod
     def _normalize(
-        value: tuple[tuple[OrderStatus, int], ...], total_orders: int
-    ) -> tuple[tuple[OrderStatus, int], ...]:
+        value: tuple[tuple[OrderStatus, int, Decimal | None], ...], total_orders: int
+    ) -> tuple[tuple[OrderStatus, int, Decimal | None], ...]:
         if not isinstance(value, tuple | list):
             raise DomainError(f"按状态分组必须是列表，收到 {type(value).__name__}")
 
-        normalized: list[tuple[OrderStatus, int]] = []
+        normalized: list[tuple[OrderStatus, int, Decimal | None]] = []
         seen: set[OrderStatus] = set()
         for index, item in enumerate(value):
-            if not isinstance(item, tuple | list) or len(item) != 2:
-                raise DomainError(f"按状态分组[{index}] 必须是 (状态, 数量) 两元组")
+            if not isinstance(item, tuple | list) or len(item) != 3:
+                raise DomainError(f"按状态分组[{index}] 必须是 (状态, 数量, 金额) 三元组")
             status = OrderStatus.from_erp(item[0])
             count = require_int(f"按状态分组[{index}] 数量", item[1], minimum=0)
+            amount = (
+                None if item[2] is None else to_money(item[2], field=f"按状态分组[{index}] 金额")
+            )
             if status in seen:
                 raise DomainError(f"状态 {status.value}({status.label}) 在分组里重复出现")
             seen.add(status)
-            normalized.append((status, count))
+            normalized.append((status, count, amount))
 
         # 分组之和必须等于总数：对不上说明上游统计口径不一致，宁可不给结论。
         if normalized:
-            counted = sum(count for _, count in normalized)
+            counted = sum(count for _, count, _ in normalized)
             if counted != total_orders:
                 raise DomainError(
                     f"按状态分组之和 {counted} 与订单总数 {total_orders} 不一致，统计口径有问题"
@@ -103,4 +109,4 @@ class OrderStatistics:
         return tuple(normalized)
 
     def count_of(self, status: OrderStatus) -> int:
-        return next((count for item, count in self.by_status if item is status), 0)
+        return next((count for item, count, _ in self.by_status if item is status), 0)

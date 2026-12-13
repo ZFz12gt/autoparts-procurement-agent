@@ -77,9 +77,11 @@ def supplier_view(supplier: Supplier) -> dict[str, Any]:
         "supplyCapacity": supplier.supply_capacity,
         "brandLevel": supplier.brand_level.value,
         "leadTimeDays": supplier.lead_time_days,
+        # 只给风险事实，不给「要不要人工确认」的结论：写操作一律进审批，
+        # 那个「确认」就是审批本身。再给一个 needsConfirmation，模型就会拿它
+        # 当拦截条件，停在嘴上等用户点头，单子反而提交不上去。
         "isHighRisk": supplier.is_high_risk,
         "isSlow": supplier.is_slow,
-        "needsConfirmation": supplier.needs_confirmation,
     }
 
 
@@ -183,8 +185,13 @@ def order_statistics_view(stats: OrderStatistics) -> dict[str, Any]:
         "totalOrders": stats.total_orders,
         "totalAmount": money_out(stats.total_amount),
         "byStatus": [
-            {"status": status.label, "statusCode": int(status), "count": count}
-            for status, count in stats.by_status
+            {
+                "status": status.label,
+                "statusCode": int(status),
+                "count": count,
+                "amount": None if amount is None else money_out(amount),
+            }
+            for status, count, amount in stats.by_status
         ],
         "averageAmount": (
             money_out(stats.total_amount / stats.total_orders) if stats.total_orders else "0.00"

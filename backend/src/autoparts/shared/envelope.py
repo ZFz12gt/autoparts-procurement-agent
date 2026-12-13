@@ -57,7 +57,16 @@ _ROWS_KEYS = ("records", "list", "rows", "items")
 
 _CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
 
-TRUNCATE_HINT = "结果已截断：用对应的 *_page 翻页，或缩小查询条件取剩余数据；不要假设已看到全部"
+#: 截断时给模型的话。以前写的是「结果已截断，快翻页」——实测把模型教成了苦力：
+#: 搜「刹车片」命中 82 条只回了 20 条，它就一直翻页、拆词再翻，一条简单检索调了 13 次工具。
+#: 截断的真实含义是「总共这么多，先给你这些」，不是「你丢了数据」。所以先让它判够不够，
+#: 再决定翻不翻，并且只翻够用的那一页。
+TRUNCATE_HINT = (
+    "结果只给了一部分（meta.total 是总数，returned 是这次给了几条）。"
+    "先判断够不够回答当前问题：够就按已看到的答，并说明总共有多少条；"
+    "只有结论必须依赖没给到的那部分、或用户明确要全量时，才用对应的 *_page 翻页，"
+    "翻到够用为止——不要为了凑齐把整个列表拉完"
+)
 
 
 class ToolResult(BaseModel):
@@ -248,6 +257,9 @@ def _compress_rows(
             trial.data = {**result.data, str(key): rows[:kept]}
         trial.meta = {
             **(result.meta or {}),
+            # total 必须给：只说「丢了几条」模型就会想补回来；说清「一共几条、给了几条」，
+            # 它才能判断够不够回答。
+            "total": len(rows),
             "returned": kept,
             "truncated": True,
             "dropped": len(rows) - kept,

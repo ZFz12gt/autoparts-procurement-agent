@@ -170,12 +170,38 @@ def order_info_tool() -> BaseTool:
         }
         generated: list[str] = []
 
+        # 单价不是「只有用户知道」的字段：它躺在零部件档案里。缺了就去问用户等于
+        # 把一次中断浪费在一条查得到的数上（真事：模型同时调 part_query 和本工具，
+        # 单价还没取到就中断，整个回合挂在一张补字段卡上，单子也没建）。
+        if any(_price_unknown(line) for line in draft["lines"]):
+            return serialize(
+                ToolResult.failure(
+                    ParamError(
+                        "缺采购单价",
+                        hint="单价从零部件档案取（part_query 返回的 purchasePrice），不要问用户；"
+                        "拿到价再带上 unit_price 调用本工具",
+                    )
+                )
+            )
+
         for _ in range(MAX_ROUNDS):
             draft, auto = _fill_defaults(draft, intent)
             generated.extend(auto)
             problems = _problems_of(draft)
             if not problems:
-                return serialize(ToolResult.success(_result(draft, generated)))
+                # 必须说清「齐备 ≠ 已建单」：这个工具的返回值长得就像一张订单，
+                # 模型很容易当成已经提交，然后回一句「订单已就绪，等审批」就收尾，
+                # 而审批压根没发起（真事：一条下单案例就这么停在嘴上）。
+                return serialize(
+                    ToolResult.success(
+                        _result(draft, generated),
+                        meta={
+                            "next": "order_create",
+                            "note": "字段已齐备，但订单还没建：下一步必须调用 order_create 提交，"
+                            "它会中断进入人工审批",
+                        },
+                    )
+                )
 
             answer = interrupt(
                 {
@@ -212,6 +238,17 @@ def order_info_tool() -> BaseTool:
 
 
 # ---------------------------------------------------------------- 内部
+
+
+def _price_unknown(line: dict[str, Any]) -> bool:
+    """单价没给或填了 0/负数：都算「还不知道价」，不是「用户说不要钱」。"""
+    value = line.get("unit_price")
+    if value is None:
+        return True
+    try:
+        return to_money(value, field="明细单价") <= 0
+    except DomainError:
+        return True
 
 
 def _line_payload(line: OrderLineInput) -> dict[str, Any]:

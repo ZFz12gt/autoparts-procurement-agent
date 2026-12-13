@@ -105,8 +105,3 @@ class Supplier:
     def is_slow(self) -> bool:
         """交期超过 30 天，需要提前备货，不能按常规节奏下补货单。"""
         return self.lead_time_days > 30
-
-    @property
-    def needs_confirmation(self) -> bool:
-        """下单前是否必须人工确认：停用、高风险、交期长，任一命中即为真。"""
-        return not self.is_active or self.is_high_risk or self.is_slow
