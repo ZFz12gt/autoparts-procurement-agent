@@ -44,7 +44,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 | 调用上限 | 单轮最多 30 次工具调用，超限给出可读的失败信封而不是无限循环 |
 | 上下文压缩 | 超过 `SUMMARY_TRIGGER_TOKENS`（默认 48k）自动摘要旧消息、保留最近 20 条，AI/Tool 成对不拆 |
 | 悬空调用补洞 | 每次模型调用前扫历史：AI 声明了 `tool_calls` 但缺工具结果时补一条「未执行」失败信封，避免 OpenAI 兼容协议直接 400（拒绝/超限/异常本来就都会写 ToolMessage，这条是给崩溃与残留兜底） |
-| 长期记忆 | 每位用户两份文档：偏好字典（稳定偏好 + 最近提问/供应商 + `remember(content, key, memory_type)` 备注）+ 每会话一条情节摘要。注入走 `wrap_model_call` 改写**系统提示**（不落历史），只放稳定偏好与近 7 天任务（≤4000 字、按 TTL 缓存）；更早的用 `read_memory` 检索。抽取是纯规则、零模型调用；旧版「一条偏好一行」的数据启动时自动并入 |
+| 长期记忆 | 每位用户两份文档：偏好字典（稳定偏好 + 最近提问/供应商 + `remember(content, key, memory_type)` 备注）+ 每会话一条情节摘要。注入走 `wrap_model_call` 改写**系统提示**（不落历史），只放稳定偏好与近 7 天任务（≤4000 字、按 TTL 缓存）；更早的用 `read_memory` 检索。抽取是纯规则、零模型调用；旧版「一条偏好一行」的数据启动时自动并入。**实测**：写侧 precision 100% / 污染 0、读侧 recall@5 92%、新鲜度 100%/0%、3000 条检索 p50 5.6ms、最坏情况注入 1.4k 字（硬顶 4k）、端到端 A/B 生效率 83% vs 无记忆 0%（见 [docs/MEMORY.md](docs/MEMORY.md)） |
 | Skills | 8 份操作手册：索引进提示词，正文 `read_skill(skill_id)`、资源 `read_skill_resource(skill_id, path, offset, max_chars)` 按需加载（返回 `content`/`complete`/`sha256`/`execution_path`）；`list_skills` 支持关键词分页；`web-scraper` / `web-content-fetcher` 声明了 `runtime`，可在沙箱内 `run_skill(skill_id, params)` 执行；资源只发明文文本后缀、跳过凭证名文件，索引总量封顶 8000 字（超了提示用 `list_skills` 翻页）（见 [docs/PROGRESSIVE_SKILLS.md](docs/PROGRESSIVE_SKILLS.md)） |
 | 子 Agent | 分析类只读（多步统计只回一段结论）；事务类（`procurement-order`）声明 `writable` 后可下单/改单，但写操作同样要审批（见 [docs/ADR/0009-writable-subagents.md](docs/ADR/0009-writable-subagents.md)） |
 | 图表 | `render_chart` 返回图表规格，前端纯 SVG 渲染柱状/折线 |
@@ -52,7 +52,7 @@ MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染�
 | 沙箱工作区 | 按用户分目录的跨轮草稿区，挂到容器 `/work`：模型可以「写脚本 → 跑 → 改一行 → 再跑」，容器仍然一次性 |
 | 联网工具 | 默认关闭；`web_search` / `web_fetch` 只抓公开网页，内网地址直接拒绝 |
 | 回合 trace | 每次对话一条记录：阶段、工具耗时、**模型耗时与 token、首 token、模型耗时占比**、评审结论；`GET /api/traces` 可查，读法见 [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)。另有结构化埋点 `event()` / `@measured()`（`memory.inject`、`memory.refresh`、`memory.update` 等），配 `LANGFUSE_*` 并 `uv sync --extra observability` 时整轮上报 |
-| 评测 | 业务 19 条 + 边界 18 条 + 判断题 3 条（写操作代跑审批闭环，断言看 ERP 流水与订单表）、记忆召回、技能渐进披露、trace 汇总、性能压测；见 [backend/evals/README.md](backend/evals/README.md) |
+| 评测 | 业务 19 条 + 边界 18 条 + 判断题 3 条（写操作代跑审批闭环，断言看 ERP 流水与订单表）、记忆六张表（写侧精度/召回基线/新鲜度/规模/预算/成本，零模型调用）+ 记忆端到端 A/B（`--live` 可选，按 token 计费）、技能渐进披露、trace 汇总、性能压测；见 [backend/evals/README.md](backend/evals/README.md) |
 
 ## 架构
 

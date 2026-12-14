@@ -65,7 +65,21 @@
 日期/任务类型那种「本轮上下文」仍走 `before_agent` 写 state——它们本来就是这一轮的事实，
 和跨会话记忆不是一类东西。
 
-### 5. 配置全部来自 `Settings`（即环境变量）
+### 5. 新鲜度看 `updated_at`，不看 `created_at`
+
+情节文档同时有 `created_at`（这场会话什么时候开的）和 `updated_at`（最后一次写）。
+同一 thread 幂等覆盖时 `created_at` **刻意保留不动**，所以它不代表新鲜度：
+拿它判断「最近做过什么」，会把一个持续用了四个月、今天还在动的会话当成四个月前的旧事——
+既进不了注入窗口（`age > warm_episode_days` 被过滤），也是淘汰时第一个被删的。
+
+所以 `_stamp()` 优先取 `updated_at`，aging、排序、淘汰全部走它。
+这个 bug 用功能演示发现不了（生成出来的数据条条新鲜），只有
+「四个月前开的、今天还在动」这个场景会暴露，而它正是真实采购员最常用的会话形态。
+实测（`evals/memory/bench.py` 第 3 张表，同一 keeper 只换时间戳口径）：
+注入命中 **0% → 100%**、淘汰误杀 **100% → 0%**，50/200/500 三档规模一致。
+单测版：`tests/unit/agent/test_memory_layer.py::test_old_thread_touched_today_is_injected`。
+
+### 6. 配置全部来自 `Settings`（即环境变量）
 
 记忆的每个旋钮都是标量（天数、条数、字符数、开关），没有结构化内容，
 所以走 `Settings` → `MemoryConfig`，理由：
@@ -91,7 +105,13 @@
 - 索引从 `(user_id, text) unique` / `(user_id, created_at)` 换成 `(namespace, key)`。
 - 工具签名：`remember(content, key="", memory_type="semantic")`、
   `read_memory(query, limit=None)`；`user_id` 仍然只来自 ContextVar，模型改不了。
-- 已知代价（保留，不做）：召回仍是字面重叠，用户换成毫无共同字的说法（「付款方式」vs「账期」）
-  就召回不到；`evals/memory/dataset.py` 里留了这样的硬例把这个代价固定可见。
+- 评测口径：默认套件零模型调用（`evals/memory/bench.py` + 单测）。端到端 A/B 要打真模型、
+  按 token 计费且有方差，退成 `--live` 显式开关，不进基线。
+- 已知代价（保留，不做）：召回仍是字面重叠 + 一张同义词表。同义词典补上了「制动件→刹车片」
+  这类通用说法（recall@5 83%→92%），以及「同分时备注先于系统摘要」这种层级 tie-break，
+  但用户换成毫无共同字的说法（「付款方式」vs「账期」）
+  仍然召回不到；`evals/memory/dataset.py` 里留了这样的硬例把代价固定可见。
+  换成 BM25 也不解决（8 条候选上持平，50 条以上更差 83% vs 92%），只有语义检索能解；
+  要不要上的判据是 `memory.read` 里 `hits=0` 的占比，不是拍脑袋——读数见 [../MEMORY.md](../MEMORY.md)。
 - 情节归档依赖 `thread_id`，拿不到就不写——宁可不记，也不要写重复摘要。
 - 注入日志一行 `memory injected: characters=N`（成功路径），失败降级只记 WARNING 且不写缓存。
