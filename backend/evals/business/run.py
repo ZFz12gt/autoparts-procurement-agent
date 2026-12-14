@@ -272,12 +272,19 @@ async def run(cases: Sequence[EvalCase] = CASES) -> list[CaseResult]:
 
 
 def _live_model() -> object:
-    """主循环用真模型。``EVAL_MODEL`` 可换模型名，其余参数仍取 TOOL_PROFILE。"""
-    from autoparts.agent.config import TOOL_PROFILE
-    from autoparts.agent.llm import build_chat_model
+    """主循环用真模型，**与生产走同一条路径**：`Settings.llm_model`（即 `.env` 的 `LLM_MODEL`）。
 
-    name = os.environ.get("EVAL_MODEL", "").strip() or TOOL_PROFILE.model
-    return build_chat_model(replace(TOOL_PROFILE, model=name))
+    早先这里是 `os.environ.get("EVAL_MODEL") or TOOL_PROFILE.model`：`TOOL_PROFILE.model`
+    是**代码里的默认值** `deepseek-chat`，于是 `.env` 里配的 `LLM_MODEL` 根本没生效——
+    评测测的是另一个模型，而 prod 用的是 `.env` 那个。`EVAL_MODEL` 现在只做显式覆盖。
+    """
+    from autoparts.agent.config import TOOL_PROFILE
+    from autoparts.agent.llm import build_chat_model, get_tool_model
+
+    override = os.environ.get("EVAL_MODEL", "").strip()
+    if not override:
+        return get_tool_model()
+    return build_chat_model(replace(TOOL_PROFILE, model=override))
 
 
 async def run_live(
