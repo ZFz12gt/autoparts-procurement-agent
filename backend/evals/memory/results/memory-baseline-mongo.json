@@ -1,0 +1,387 @@
+{
+  "write": {
+    "cases": 22,
+    "negative_cases": 7,
+    "judged": 15,
+    "precision": 1.0,
+    "recall": 0.933,
+    "polluted_cases": 0,
+    "pollution_rate": 0.0,
+    "polluted": [],
+    "missed": [
+      "以后图表要圆的那种→preferred_chart_type（描述式说法，关键词表盖不住）"
+    ]
+  },
+  "audit": {
+    "cases": 12,
+    "memories": 8,
+    "dead_memories": [],
+    "duplicate_queries": [],
+    "self_answering": [],
+    "zero_overlap": [
+      "付款方式一般怎么定"
+    ],
+    "overlap_median": 0.333,
+    "overlaps": [
+      {
+        "query": "下单要不要账期",
+        "overlap": 0.667
+      },
+      {
+        "query": "滤芯选哪个牌子",
+        "overlap": 0.167
+      },
+      {
+        "query": "4 号供应商还能合作吗",
+        "overlap": 0.25
+      },
+      {
+        "query": "采购单创建人写谁",
+        "overlap": 0.714
+      },
+      {
+        "query": "安全库存按多少天算",
+        "overlap": 0.5
+      },
+      {
+        "query": "报表怎么分组",
+        "overlap": 0.4
+      },
+      {
+        "query": "五千以上的报价怎么处理",
+        "overlap": 0.222
+      },
+      {
+        "query": "刹车片从哪家进",
+        "overlap": 0.333
+      },
+      {
+        "query": "账期的事",
+        "overlap": 0.333
+      },
+      {
+        "query": "曼牌还是别的牌子",
+        "overlap": 0.143
+      },
+      {
+        "query": "付款方式一般怎么定",
+        "overlap": 0.0
+      },
+      {
+        "query": "制动件从哪家进",
+        "overlap": 0.333
+      }
+    ]
+  },
+  "retrieval": {
+    "candidates": 8,
+    "bigram": {
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.083
+    },
+    "bm25": {
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.083
+    },
+    "bigram_misses": [
+      "付款方式一般怎么定"
+    ],
+    "empty_queries": [
+      "付款方式一般怎么定"
+    ],
+    "bm25_misses": [
+      "付款方式一般怎么定"
+    ]
+  },
+  "retrieval_scale": [
+    {
+      "memories": 8,
+      "candidates": 8,
+      "bigram": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.083
+      },
+      "bm25": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.083
+      },
+      "bigram_misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 50,
+      "candidates": 50,
+      "bigram": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.0
+      },
+      "bm25": {
+        "cases": 12,
+        "recall@5": 0.833,
+        "mrr": 0.833,
+        "empty_rate": 0.0
+      },
+      "bigram_misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 200,
+      "candidates": 200,
+      "bigram": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.0
+      },
+      "bm25": {
+        "cases": 12,
+        "recall@5": 0.833,
+        "mrr": 0.75,
+        "empty_rate": 0.0
+      },
+      "bigram_misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 500,
+      "candidates": 500,
+      "bigram": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.0
+      },
+      "bm25": {
+        "cases": 12,
+        "recall@5": 0.833,
+        "mrr": 0.75,
+        "empty_rate": 0.0
+      },
+      "bigram_misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 1000,
+      "candidates": 1000,
+      "bigram": {
+        "cases": 12,
+        "recall@5": 0.917,
+        "mrr": 0.917,
+        "empty_rate": 0.0
+      },
+      "bm25": {
+        "cases": 12,
+        "recall@5": 0.833,
+        "mrr": 0.75,
+        "empty_rate": 0.0
+      },
+      "bigram_misses": [
+        "付款方式一般怎么定"
+      ]
+    }
+  ],
+  "retrieval_variants": [
+    {
+      "memories": 8,
+      "arm": "baseline",
+      "cases": 12,
+      "recall@5": 0.833,
+      "mrr": 0.833,
+      "empty_rate": 0.083,
+      "misses": [
+        "付款方式一般怎么定",
+        "制动件从哪家进"
+      ]
+    },
+    {
+      "memories": 8,
+      "arm": "+同义词典",
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.083,
+      "misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 8,
+      "arm": "+数字归一",
+      "cases": 12,
+      "recall@5": 0.833,
+      "mrr": 0.833,
+      "empty_rate": 0.083,
+      "misses": [
+        "付款方式一般怎么定",
+        "制动件从哪家进"
+      ]
+    },
+    {
+      "memories": 8,
+      "arm": "两者（现）",
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.083,
+      "misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 200,
+      "arm": "baseline",
+      "cases": 12,
+      "recall@5": 0.75,
+      "mrr": 0.75,
+      "empty_rate": 0.0,
+      "misses": [
+        "安全库存按多少天算",
+        "付款方式一般怎么定",
+        "制动件从哪家进"
+      ]
+    },
+    {
+      "memories": 200,
+      "arm": "+同义词典",
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.0,
+      "misses": [
+        "付款方式一般怎么定"
+      ]
+    },
+    {
+      "memories": 200,
+      "arm": "+数字归一",
+      "cases": 12,
+      "recall@5": 0.75,
+      "mrr": 0.75,
+      "empty_rate": 0.0,
+      "misses": [
+        "安全库存按多少天算",
+        "付款方式一般怎么定",
+        "制动件从哪家进"
+      ]
+    },
+    {
+      "memories": 200,
+      "arm": "两者（现）",
+      "cases": 12,
+      "recall@5": 0.917,
+      "mrr": 0.917,
+      "empty_rate": 0.0,
+      "misses": [
+        "付款方式一般怎么定"
+      ]
+    }
+  ],
+  "freshness": {
+    "created_at": [
+      {
+        "size": 50,
+        "total": 55,
+        "live_in_brief": 0.0,
+        "live_evicted": 1.0
+      },
+      {
+        "size": 200,
+        "total": 205,
+        "live_in_brief": 0.0,
+        "live_evicted": 1.0
+      },
+      {
+        "size": 500,
+        "total": 505,
+        "live_in_brief": 0.0,
+        "live_evicted": 1.0
+      }
+    ],
+    "updated_at": [
+      {
+        "size": 50,
+        "total": 55,
+        "live_in_brief": 1.0,
+        "live_evicted": 0.0
+      },
+      {
+        "size": 200,
+        "total": 205,
+        "live_in_brief": 1.0,
+        "live_evicted": 0.0
+      },
+      {
+        "size": 500,
+        "total": 505,
+        "live_in_brief": 1.0,
+        "live_evicted": 0.0
+      }
+    ]
+  },
+  "scale": [
+    {
+      "episodes_written": 200,
+      "episodes_visible": 200,
+      "searches": 24,
+      "search_p50_ms": 4.74,
+      "search_p95_ms": 6.0,
+      "brief_p50_ms": 4.06
+    },
+    {
+      "episodes_written": 1000,
+      "episodes_visible": 1000,
+      "searches": 24,
+      "search_p50_ms": 13.81,
+      "search_p95_ms": 18.58,
+      "brief_p50_ms": 10.36
+    },
+    {
+      "episodes_written": 3000,
+      "episodes_visible": 3000,
+      "searches": 24,
+      "search_p50_ms": 31.48,
+      "search_p95_ms": 43.73,
+      "brief_p50_ms": 24.33
+    }
+  ],
+  "budget": [
+    {
+      "episodes": 5,
+      "notes": 5,
+      "brief_chars": 1411,
+      "brief_lines": 12,
+      "memo_chars": 3000,
+      "cap_chars": 4000
+    },
+    {
+      "episodes": 800,
+      "notes": 800,
+      "brief_chars": 1417,
+      "brief_lines": 12,
+      "memo_chars": 480000,
+      "cap_chars": 4000
+    }
+  ],
+  "cost": {
+    "turns": 22,
+    "messages_per_turn": 1.0,
+    "extract_p50_ms": 0.243,
+    "extract_p95_ms": 0.4,
+    "model_calls_per_turn": 0
+  },
+  "backend": "mongo"
+}

@@ -26,21 +26,36 @@ __all__ = [
 
 # ---------------------------------------------------------------- 关键词表
 
+#: 取值必须落在 ``charts.ChartType`` 里：记下一个渲染器画不出来的偏好，
+#: 下一轮只能得到「因为工具不支持，给你画了柱状图」——实测就是这么回报的。
+#: 散点/雷达/热力图曾在这里，但 ChartType 不支持，已删；加新键前先看 charts.py。
 CHART_KEYWORDS = {
     "饼图": "pie",
     "饼状图": "pie",
     "环形图": "donut",
     "圆环图": "donut",
     "柱状图": "bar",
+    "柱状": "bar",
+    "柱形": "bar",
     "柱图": "bar",
     "条形图": "bar",
+    "条形": "bar",
     "折线图": "line",
     "趋势图": "line",
     "曲线图": "line",
-    "散点图": "scatter",
-    "雷达图": "radar",
-    "热力图": "heatmap",
     "面积图": "area",
+    # 英文别名：采购/分析岗在 IM 里就这么写（"用 bar chart 展示"）。
+    # 只收带 chart/graph 的写法，不收裸的 bar/line——那是普通英文单词，误命中率高。
+    "bar chart": "bar",
+    "bar graph": "bar",
+    "column chart": "bar",
+    "line chart": "line",
+    "line graph": "line",
+    "pie chart": "pie",
+    "area chart": "area",
+    "donut chart": "donut",
+    "donut": "donut",
+    "ring chart": "donut",
 }
 
 OUTPUT_KEYWORDS = {
@@ -48,7 +63,9 @@ OUTPUT_KEYWORDS = {
     "json": "json",
     "markdown": "markdown",
     "列表": "list",
-    "图表": "chart",
+    "纯文字": "text",
+    # 刻意没有「图表」：它表达的是「要图不要表」，已由 preferred_chart_type
+    # 单独承载；写进 output 会让「图表改成折线图」同时写两个维度（评测里是污染）。
 }
 
 CURRENCY_KEYWORDS = {
@@ -103,14 +120,18 @@ IMPERATIVE_HINTS = (
 )
 
 #: 否定/临时语境：这些子句里的关键词不能当成偏好写下来。
+#: 「这批/这单」这类**批内语境**也算——用户说的是这一单的结算币种，不是长期偏好。
 _NEGATIVE = re.compile(
-    r"不要|别用|不用|不想|不喜欢|不再|不能|无需|这次|本次|临时|仅此|don't|do not"
+    r"不要|别用|别给|别整|不用|不想|不喜欢|不再|不能|无需|"
+    r"这次|本次|临时|仅此|这批|这单|本单|这一单|don't|do not"
 )
 
 _SUPPLIER_SPLIT_RE = re.compile(r"[，。；！？、,.;!?\s和及与()（）:：]+")
 _SUPPLIER_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9]{2,12})(?:供应商|公司|厂家|集团)")
 #: "钱江摩托这两家供应商" 里的"这两家"是指示/量词，不是名字的一部分
 _SUPPLIER_TRAILING_NOISE = "这两那的几家等了的"
+#: 名字前面挂的副词/介词："以后都从泰明顿公司进货" 里真正是名字的只有「泰明顿」。
+_SUPPLIER_PREFIX_RE = re.compile(r"(?:以后|后面|都从|也从|全都|从|由|改用|换成|还是|优先)")
 
 
 # ---------------------------------------------------------------- 消息工具
@@ -179,8 +200,10 @@ def _pick(text: str, table: Mapping[str, str], *, require_trigger: bool) -> str 
     for clause in re.split(r"[，。；！？,;!?]|改成|改为|换成", text):
         if _NEGATIVE.search(clause):
             continue
+        # 大小写无关：英文别名会有 "Bar Chart" 这种写法，中文不受影响。
+        lowered = clause.lower()
         for keyword in sorted(table, key=len, reverse=True):
-            if keyword in clause:
+            if keyword.lower() in lowered:
                 selected = str(table[keyword])
                 break
     return selected
@@ -198,7 +221,9 @@ def _extract_supplier_names(text: str) -> list[str]:
         if not chunk:
             continue
         for match in _SUPPLIER_NAME_RE.finditer(chunk):
-            name = match.group(1).strip(_SUPPLIER_TRAILING_NOISE)
+            raw = match.group(1)
+            # 先去掉名字前面的副词/介词，再把尾部指示词剥干净。
+            name = _SUPPLIER_PREFIX_RE.split(raw)[-1].strip(_SUPPLIER_TRAILING_NOISE)
             if len(name) >= 2 and name not in names:
                 names.append(name)
     return names

@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from . import namespaces as ns
@@ -323,43 +325,183 @@ class MemoryKeeper:
     # 按需检索（read_memory 工具）
     # ============================================================
 
-    def search(self, query: str, k: int | None = None) -> list[tuple[str, float]]:
-        """子串/二元组命中计数，不是 BM25；记忆只有几十条时够用。"""
-        if not self.available or not query:
-            return []
-        grams = bigrams(query)
-        if not grams:
-            return []
+    def candidates(self) -> list[str]:
+        """检索候选集：偏好、备注、情节拍平成文本。
 
-        candidates: list[str] = []
+        单独一个方法，是为了让评测能拿**同一份候选集**去比别的排序算法——
+        候选不同的话，比的就不是检索算法了。
+        """
+        return [text for text, _ in self.ranked_candidates()]
+
+    def ranked_candidates(self) -> list[tuple[str, int]]:
+        """``(文本, 层级)``。层级只在**得分相同**时决定先后。
+
+        偏好/备注是用户显式交代的规则（层级 0），情节摘要是系统自动生成的记录
+        （层级 1）。同分时先给前者：用户说「安全库存按 30 天用量算」，
+        自动摘要里那几十条「N 号仓安全库存按 X 天算」不该把它压下去。
+        """
+        tiers: list[tuple[str, int]] = []
         prefs = self.load_preferences()
         for key in STABLE_PREFERENCE_KEYS:
             if prefs.get(key):
-                candidates.append(f"{_PREFERENCE_LABELS.get(key, key)}：{prefs[key]}")
+                tiers.append((f"{_PREFERENCE_LABELS.get(key, key)}：{prefs[key]}", 0))
         for field in ("recent_queries", "recent_suppliers"):
             for value in prefs.get(field) or []:
-                candidates.append(str(value))
+                tiers.append((str(value), 0))
         for note in prefs.get(NOTES_KEY) or []:
             if isinstance(note, dict) and note.get("content"):
-                candidates.append(str(note["content"]))
+                tiers.append((str(note["content"]), 0))
         for episode in self.all_episodes():
-            candidates.append(str(episode.get("summary") or ""))
+            tiers.append((str(episode.get("summary") or ""), 1))
 
-        scored: list[tuple[str, float]] = []
-        for text in dict.fromkeys(candidates):  # 去重：同一内容可能在偏好和备注里各存一份
-            lowered = text.lower()
-            hits = sum(1 for gram in grams if gram in lowered)
+        seen: set[str] = set()
+        unique: list[tuple[str, int]] = []
+        for text, tier in tiers:
+            if text and text not in seen:  # 同一内容可能在偏好和备注里各存一份
+                seen.add(text)
+                unique.append((text, tier))
+        return unique
+
+    def search(self, query: str, k: int | None = None) -> list[tuple[str, float]]:
+        """二元组命中计数 + 词典/数字归一；不是 BM25。
+
+        归一化（``_prepare``）做在两边上：查询和候选都先换成规范说法，
+        这样「制动件」与「刹车片」、「五千」与「5000」才算同一个词。
+        """
+        if not self.available or not query:
+            return []
+        grams = bigrams(_prepare(query))
+        if not grams:
+            return []
+
+        scored: list[tuple[str, float, int]] = []
+        for text, tier in self.ranked_candidates():
+            prepared = _prepare(text)
+            hits = sum(1 for gram in grams if gram in prepared)
             if hits:
-                scored.append((text, hits / len(grams)))
-        scored.sort(key=lambda pair: pair[1], reverse=True)
-        return scored[: (k or self.config.retrieval_k)]
+                scored.append((text, hits / len(grams), tier))
+        # 同分时层级小的先（-tier 配上 reverse 就是层级升序）。
+        scored.sort(key=lambda row: (row[1], -row[2]), reverse=True)
+        return [(text, score) for text, score, _ in scored[: (k or self.config.retrieval_k)]]
 
-    def search_text(self, query: str, k: int | None = None) -> str:
+    def search_text(
+        self,
+        query: str,
+        k: int | None = None,
+        *,
+        on_result: Callable[[list[tuple[str, float]]], None] | None = None,
+    ) -> str:
+        """检索结果的文本形式。
+
+        ``on_result`` 是给调用方埋点的钩子（要记「命中了几条/是不是空召回」）。
+        不在这里直接调埋点：keeper 只依赖标准库，这是它能在没 langchain /
+        pymongo 的环境里单独跑的前提。
+        """
         hits = self.search(query, k=k)
+        if on_result is not None:
+            on_result(hits)
         if not hits:
             return "没有找到相关的历史记忆。"
         lines = [f"{index}. {_clip(text, 200)}" for index, (text, _) in enumerate(hits, 1)]
         return "检索到的历史记忆：\n" + "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 检索归一
+
+#: 领域同义词 → 规范词。只收**通用说法**，不为评测用例定制：
+#: 把「付款方式→现结/账期」这种专门为某条用例写的映射放进字典，
+#: 召回率会好看，但那是把答案写进字典，真实用户换个说法照样失。
+_SYNONYMS: dict[str, str] = {
+    "制动件": "刹车片",
+    "制动片": "刹车片",
+    "刹车件": "刹车片",
+    "供货商": "供应商",
+    "供应商家": "供应商",
+    "厂商": "供应商",
+    "厂家": "供应商",
+    "交货期": "交期",
+    "货期": "交期",
+    "单价": "价格",
+    "报价": "价格",
+    "存货": "库存",
+    "库存安全线": "安全库存",
+    "在库": "库存",
+    "备货": "补货",
+    "采买": "采购",
+}
+
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_UNITS = {"十": 10, "百": 100, "千": 1000}
+#: 包含数字或单位的连续字符。只处理带单位、且不以「万」开头的段：
+#: 否则「万一」「一起」这类普通词会被改成数字。
+_CN_RUN = re.compile("[零一二三四五六七八九十百千万两]{2,}")
+_WAN = re.compile(r"(\d+(?:\.\d+)?)万")
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3})")
+
+
+def _cn_number(text: str) -> int | None:
+    """「五千」「三十」「一百二十」→ 整数。解析失败返回 None。"""
+    total = section = number = 0
+    saw_unit = False
+    for char in text:
+        if char in _CN_DIGITS:
+            number = _CN_DIGITS[char]
+        elif char in _CN_UNITS:
+            saw_unit = True
+            section += (number or 1) * _CN_UNITS[char]
+            number = 0
+        elif char == "万":
+            saw_unit = True
+            total += (section + number) * 10000
+            section = number = 0
+        else:
+            return None
+    if not saw_unit:
+        return None
+    return total + section + number
+
+
+def _numbers_only(text: str) -> str:
+    """把数字写成同一个形状：`5,000` / `五千` / `1.2万` 都变成 `5000`/`12000`。"""
+    if not text:
+        return ""
+    lowered = _THOUSANDS.sub("", text)
+    lowered = _WAN.sub(lambda match: str(int(float(match.group(1)) * 10000)), lowered)
+
+    def replace(match: re.Match[str]) -> str:
+        run = match.group(0)
+        if run.startswith("万"):
+            return run  # 「万一」这种普通词
+        value = _cn_number(run)
+        return str(value) if value is not None else run
+
+    return _CN_RUN.sub(replace, lowered)
+
+
+def _synonyms_only(text: str) -> str:
+    """同义词归一（长的优先，避免「制动件」被「制动」先吃掉）。"""
+    if not text:
+        return ""
+    lowered = text.lower()
+    for word in sorted(_SYNONYMS, key=len, reverse=True):
+        if word in lowered:
+            lowered = lowered.replace(word, _SYNONYMS[word])
+    return lowered
+
+
+@lru_cache(maxsize=4096)
+def _prepare(text: str) -> str:
+    """检索前的文本归一。词典 + 数字，两个都做。
+
+    评测里的消融就是换掉这一个函数（``bench.py`` 临时替换成 ``_synonyms_only`` /
+    ``_numbers_only`` / 恒等函数），所以这里不要做任何与文本无关的事。
+
+    缓存是因为它**对每个候选每条查询各跑一次**：3000 条候选时这是检索的主要成本
+    （实测 p50 5.2ms → 14.8ms）。纯函数、结果只依赖入参，按文本缓存即可；
+    上限 4096 条，正好覆盖「一个用户几千条记忆」的量级。
+    """
+    return _numbers_only(_synonyms_only(text))
 
 
 # ---------------------------------------------------------------- 工具函数

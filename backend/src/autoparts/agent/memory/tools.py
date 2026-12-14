@@ -15,6 +15,7 @@ from langchain_core.tools import BaseTool, tool
 
 from ...shared.errors import ParamError
 from ...shared.log import get_logger
+from ..observability import event
 from ..request_scope import current_user
 from .backend import MemoryBackend
 from .config import DEFAULT_MEMORY_CONFIG, MemoryConfig
@@ -82,6 +83,16 @@ def memory_tools(
         limit 默认取配置（一般 5 条），超出范围会被夹到 1..20。
         """
         k = max(1, min(int(limit or cfg.retrieval_k), _MAX_LIMIT))
-        return keeper().search_text((query or "").strip(), k=k)
+        text = (query or "").strip()
+
+        def report(hits: list[tuple[str, float]]) -> None:
+            """把「查了但一条没命中」也记下来。
+
+            这是「要不要上语义检索」的判据：空召回次数 / 总轮次。
+            只记日志里看不见它的话，那个决定就只能靠拍脑袋。
+            """
+            event("memory.read", hits=len(hits), query_chars=len(text))
+
+        return keeper().search_text(text, k=k, on_result=report)
 
     return [remember, read_memory]
