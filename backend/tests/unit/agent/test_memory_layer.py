@@ -240,11 +240,12 @@ def test_synonyms_are_not_tuned_to_the_eval_cases() -> None:
 
 
 def test_notes_win_ties_against_episode_clones() -> None:
-    """同分时备注先于情节。
+    """同分时备注先于情节，且这条不靠运气。
 
     真实形状：用户交代「安全库存按 30 天用量算」，自动摘要里攒了几十条
-    「N 号仓的安全库存按 X 天用量算」。字面命中数一样多（4/8），
-    不靠层级就只能靠插入顺序决定谁在前——那就是掷骰子。
+    「N 号仓的安全库存按 X 天用量算」。命中数打平时，谁在前由 `candidates()`
+    的顺序 + `sort` 的稳定性决定——备注排在情节之前。顺序一旦被改，
+    用户明确交代过的规则就会被自动生成的记录淹掉，所以钉在这里。
     """
     keeper = _keeper()
     target = "库存安全线按 30 天用量算"
@@ -256,6 +257,7 @@ def test_notes_win_ties_against_episode_clones() -> None:
             summary=f"{index} 号仓的安全库存按 {index + 11} 天用量算，低于这个数就补货。",
         )
 
+    assert keeper.candidates().index(target) < 1 + 30  # 备注在 30 条摘要之前
     assert keeper.search("安全库存按多少天算")[0][0] == target
 
 

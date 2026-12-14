@@ -328,39 +328,24 @@ class MemoryKeeper:
     def candidates(self) -> list[str]:
         """检索候选集：偏好、备注、情节拍平成文本。
 
-        单独一个方法，是为了让评测能拿**同一份候选集**去比别的排序算法——
-        候选不同的话，比的就不是检索算法了。
+        两张用途：让评测拿**同一份候选集**去比别的排序算法（候选不同就不是比算法了）；
+        以及决定同分时的先后——偏好/备注排在情节摘要之前，加上 `sort` 是稳定排序，
+        同分时用户的明确交代自然压过系统自动生成的记录。
         """
-        return [text for text, _ in self.ranked_candidates()]
-
-    def ranked_candidates(self) -> list[tuple[str, int]]:
-        """``(文本, 层级)``。层级只在**得分相同**时决定先后。
-
-        偏好/备注是用户显式交代的规则（层级 0），情节摘要是系统自动生成的记录
-        （层级 1）。同分时先给前者：用户说「安全库存按 30 天用量算」，
-        自动摘要里那几十条「N 号仓安全库存按 X 天算」不该把它压下去。
-        """
-        tiers: list[tuple[str, int]] = []
+        texts: list[str] = []
         prefs = self.load_preferences()
         for key in STABLE_PREFERENCE_KEYS:
             if prefs.get(key):
-                tiers.append((f"{_PREFERENCE_LABELS.get(key, key)}：{prefs[key]}", 0))
+                texts.append(f"{_PREFERENCE_LABELS.get(key, key)}：{prefs[key]}")
         for field in ("recent_queries", "recent_suppliers"):
             for value in prefs.get(field) or []:
-                tiers.append((str(value), 0))
+                texts.append(str(value))
         for note in prefs.get(NOTES_KEY) or []:
             if isinstance(note, dict) and note.get("content"):
-                tiers.append((str(note["content"]), 0))
+                texts.append(str(note["content"]))
         for episode in self.all_episodes():
-            tiers.append((str(episode.get("summary") or ""), 1))
-
-        seen: set[str] = set()
-        unique: list[tuple[str, int]] = []
-        for text, tier in tiers:
-            if text and text not in seen:  # 同一内容可能在偏好和备注里各存一份
-                seen.add(text)
-                unique.append((text, tier))
-        return unique
+            texts.append(str(episode.get("summary") or ""))
+        return list(dict.fromkeys(t for t in texts if t))  # 同一内容可能在偏好和备注里各存一份
 
     def search(self, query: str, k: int | None = None) -> list[tuple[str, float]]:
         """二元组命中计数 + 词典/数字归一；不是 BM25。
@@ -374,15 +359,15 @@ class MemoryKeeper:
         if not grams:
             return []
 
-        scored: list[tuple[str, float, int]] = []
-        for text, tier in self.ranked_candidates():
+        scored: list[tuple[str, float]] = []
+        for text in self.candidates():
             prepared = _prepare(text)
             hits = sum(1 for gram in grams if gram in prepared)
             if hits:
-                scored.append((text, hits / len(grams), tier))
-        # 同分时层级小的先（-tier 配上 reverse 就是层级升序）。
-        scored.sort(key=lambda row: (row[1], -row[2]), reverse=True)
-        return [(text, score) for text, score, _ in scored[: (k or self.config.retrieval_k)]]
+                scored.append((text, hits / len(grams)))
+        # 稳定排序：同分时保留 candidates() 的顺序，也就是备注先于摘要。
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored[: (k or self.config.retrieval_k)]
 
     def search_text(
         self,

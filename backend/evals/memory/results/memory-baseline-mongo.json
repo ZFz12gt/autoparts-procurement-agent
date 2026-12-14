@@ -337,25 +337,25 @@
       "episodes_written": 200,
       "episodes_visible": 200,
       "searches": 24,
-      "search_p50_ms": 4.74,
-      "search_p95_ms": 6.0,
-      "brief_p50_ms": 4.06
+      "search_p50_ms": 3.74,
+      "search_p95_ms": 4.68,
+      "brief_p50_ms": 3.49
     },
     {
       "episodes_written": 1000,
       "episodes_visible": 1000,
       "searches": 24,
-      "search_p50_ms": 13.81,
-      "search_p95_ms": 18.58,
-      "brief_p50_ms": 10.36
+      "search_p50_ms": 11.55,
+      "search_p95_ms": 15.19,
+      "brief_p50_ms": 11.03
     },
     {
       "episodes_written": 3000,
       "episodes_visible": 3000,
       "searches": 24,
-      "search_p50_ms": 31.48,
-      "search_p95_ms": 43.73,
-      "brief_p50_ms": 24.33
+      "search_p50_ms": 27.32,
+      "search_p95_ms": 38.79,
+      "brief_p50_ms": 23.66
     }
   ],
   "budget": [
@@ -379,8 +379,8 @@
   "cost": {
     "turns": 22,
     "messages_per_turn": 1.0,
-    "extract_p50_ms": 0.243,
-    "extract_p95_ms": 0.4,
+    "extract_p50_ms": 0.252,
+    "extract_p95_ms": 0.336,
     "model_calls_per_turn": 0
   },
   "backend": "mongo"
