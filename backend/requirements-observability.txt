@@ -1,0 +1,2 @@
+# 可选追踪依赖（对应 pyproject.toml 的 observability extra），先安装 requirements.txt
+langfuse==5.3.0
