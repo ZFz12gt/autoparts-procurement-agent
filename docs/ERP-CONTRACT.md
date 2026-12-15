@@ -6,7 +6,7 @@
 「查询 → 分析 → 审批 → 下单」跑通。真正的契约在 `infrastructure/erp/` 四个仓储 + `mappers.py`
 里——它们是唯一知道 ERP 字段名长什么样的地方。`domain/` 完全不认识 HTTP 和字段名。
 
-## 当前对接的是哪 11 个端点
+## 当前对接的是哪 24 个端点
 
 | 仓储 | 端点 | 用途 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@
 | | `POST /api/orders/update/{id}` | 改单（写） |
 | | `POST /api/orders/status/{id}` | 状态流转（写） |
 
-23 个 MCP 工具都落在这 23 个调用上，工具层不认识 ERP。
+23 个 MCP 业务工具都落在这 24 个 ERP 调用上，工具层不认识字段名。
 
 ## 字段对照
 
@@ -107,7 +107,8 @@ ERP 的字段名只在 `mappers.py` 出现一次。换 ERP 时**按下表改映�
 | 4 | `settings.py`（`erp_base_url` / `erp_timeout_seconds` / `erp_max_retries`） | 环境变量 |
 | — | `domain/`、`mcp/tools/`、`agent/`、前端 | **不用动** |
 
-第 4 行往后不用动，是分层契约兜住的（`import-linter` 4 条规则在 CI 里跑）。
+第 4 行之后（`domain/`、`mcp/`、`agent/`、前端）不用动，是分层契约兜住的
+（`import-linter` 4 条规则在 CI 里跑）。
 如果你发现改真 ERP 时必须动 `domain/`，那说明这次对接暴露了领域模型的缺口，
 应该先补领域，而不是把 ERP 的字段名放进领域层。
 

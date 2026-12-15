@@ -88,7 +88,7 @@ curl 'http://localhost:8000/api/traces?session_id=<id>&limit=20'
 | 低，工具也不慢 | 慢在流程：评审打回（看 `attempts`）、阶段切换 |
 | `firstTokenMs` 接近 `durationMs` | 用户相当于「等完才看到字」，流式白做了 |
 
-这四行是排查顺序，不是四个独立指标——按顺序看，第一个命中的就是原因。
+前三行按顺序判断慢在哪一层，第一个命中的就是原因；第四行是独立的体感问题，与前三行并行看。
 
 ## Langfuse（可选）
 

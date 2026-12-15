@@ -15,9 +15,6 @@
 ```bash
 cd backend
 
-# Langfuse 是可选依赖：要用就先装上（没装/没配 key 时追踪自动关闭，不影响对话）
-uv sync --extra observability
-
 # 服务在跑（mock-erp + mcp + 任意 OpenAI 兼容端点）
 uv run python -m evals.observability.drive_cases --url http://127.0.0.1:8000 \
   --rounds 3 --reconcile
@@ -66,29 +63,16 @@ uv run python -m evals.observability.collect --file evals/observability/results/
   才结束，这段时间主要是第二轮模型调用（拿到工具结果后组织回答）——这正好是
   前端“逐字输出”体验存亡的地方。
 
-## 一条 trace 里有什么
+## trace 字段（汇总用到的）
 
-服务端落库的记录（`GET /api/traces`）：
+服务端落库的记录在 `GET /api/traces`，字段含义与读法见
+[docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md)。这里只补汇总脚本额外用到的两个字段：
 
-| 字段 | 回答什么 |
-|---|---|
-| `status` | `done` / `approval` / `error` / `no_answer` |
-| `phases` | 走了哪几步（规划 → 执行 → 评审 …） |
-| `tools[]` | 每次工具调用的 name / durationMs / ok / errorType |
-| `toolCount` | 含被上限丢掉的（`MAX_TOOL_SPANS`） |
-| `firstTokenMs` | 第一个 token 到用户的时刻；没吐过字（审批中断）就是 `null` |
-| `modelCalls` | 这一轮调了几次模型 |
-| `inputTokens` / `outputTokens` | 这一轮的用量；网关不回 usage 就是 0 |
-| `modelMs` / `models[]` | 模型侧耗时；每次调用的 model 名与用量 |
-| `modelTimeRatio` | 模型耗时 ÷ 整轮耗时。**高说明慢在模型，低才去查工具** |
-| `route` / `review` | 路由来源（rule / model / fallback / explicit）与评审结论 |
+- `route` / `review`：路由来源（rule / model / fallback / explicit）与评审结论；
+- `toolCount`：含被上限丢掉的（`MAX_TOOL_SPANS`）。
 
-`modelTimeRatio` 是这一版新加的，理由是：只记工具耗时时，结论永远是「工具没问题」——
-而工具通常是最快的那一段。没有这个数，优化会一直打在错的地方。
-
-口径：`modelCalls` / `modelMs` / token 只包含**图内**的模型调用。路由器与评审在
-`chat.py` 的循环里、图外发生，不进这几栏（它们的耗时算在整轮 `durationMs` 里）。
-所以 `modelTimeRatio` 是下界，不是全量。
+口径：`modelCalls` / `modelMs` / token 只包含**图内**的模型调用，路由器与评审在
+`chat.py` 的循环里、图外发生，算在整轮 `durationMs` 里。所以 `modelTimeRatio` 是下界，不是全量。
 
 ## `collect.py` 汇总出什么
 
@@ -105,14 +89,9 @@ uv run python -m evals.observability.collect --file evals/observability/results/
 
 ## Langfuse
 
-本地 trace 存在 `GET /api/traces`（内存或 Mongo）；Langfuse 是**额外**一条路：
-配了 `LANGFUSE_*` 且装了包才会挂上回调，没配就是空的元组——埋点不能变成启动依赖。
-
-- 装包：`uv sync --extra observability`（`langfuse` 不在主依赖里）
-- 启动日志会打印 `langfuse 追踪已启用：host=...`。没打印就去查那句 warning：
-  “配了 LANGFUSE_* 但未安装包”与“回调初始化失败”是两个完全不同的原因；
-- 回调是按 langfuse 实际签名构造的：2.x 收 `secret_key` / `host` 参数，
-  3+/5.x 只收 `public_key`，其余由 client 单例提供。只写一种，换版本就会静默关追踪。
+Langfuse 是**额外**一条路，不是启动依赖：配了 `LANGFUSE_*` 且装了包
+（`uv sync --extra observability`）才会挂回调，没配就是空元组。
+配置方式与版本坑见 [docs/OBSERVABILITY.md](../../docs/OBSERVABILITY.md#langfuse可选)。
 
 验证有没有真的送到（只看数量，不看正文）：
 

@@ -55,7 +55,7 @@ cd backend && LLM_BASE_URL=http://127.0.0.1:8899 DEEPSEEK_API_KEY=sk-stub-123456
   uv run python -m autoparts.api
 ```
 
-它替我把三件事验过一遍，其中两件当场抓到了 bug：`llm_base_url` 没传给模型工厂
+它把这条链路验了一遍，当场抓到两个 bug：`llm_base_url` 没传给模型工厂
 （配了网关还在打官方站点）、替身模型跨轮误判（上一轮调过工具，这一轮就再也不调）。
 
 ## 不在 CI 里跑

@@ -11,7 +11,7 @@
 
 ---
 
-## Phase 0 · 工程地基（已完成）
+## Phase 0 · 工程地基
 
 - [x] **C01** `chore: 初始化仓库与工程骨架` — 分层目录、ruff/mypy/pytest、分层契约、pre-commit、Makefile
 - [x] **C02** `chore(ci): 加入 GitHub Actions 流水线` — 5 job：lint / type / import-lint / test / build

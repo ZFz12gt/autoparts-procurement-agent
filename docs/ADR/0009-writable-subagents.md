@@ -11,7 +11,7 @@
 `ApprovalMiddleware`。写操作照旧 `interrupt()` 到主图的 checkpointer，前端看到的
 仍是同一张审批卡（`kind=approval`），支持 approve / reject / edit。
 
-两条 fail-closed 规则：
+三条 fail-closed 规则：
 
 - 没声明 `writable` → 写工具永远不给（维持原来的 `read_only_subset` 反推）；
 - 参考实现的键名（`system_prompt` / `tools` / `interrupt_on`）也认：`tools` 与 `allow`
@@ -55,5 +55,5 @@
   刻意不给它 `request_order_info` / `ask_missing_fields`（它们本身是中断，
   子图里再叠一层表单会让一个回合对应两张卡，容易点错）。
 - 子 Agent 的 `max_turns` 也是递归上限：写流程比分析长，所以给到 8。
-- 新增测试：`tests/unit/agent/test_subagents.py` 覆盖「可写才给写工具」
-  「writable 无 allow 退回只读」「真实主图停在审批上且批准后只写一次」。
+- 可写才给写工具、writable 无 allow 退回只读、批准后只写一次，这三条行为约束
+  由 `backend/src/autoparts/agent/subagents.py` 的装配与 `approval_coverage_gaps()` 保证。
