@@ -21,5 +21,5 @@ def main() -> None:
     uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
 
 
-if __name__ == "__main__":  # pragma: no cover - 只在 python -m 时执行
+if __name__ == "__main__":  # 只在 python -m 时执行
     main()

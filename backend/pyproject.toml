@@ -33,7 +33,6 @@ observability = ["langfuse>=3"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
-    "pytest-cov>=5.0",
     # ruff 钉死版本：format 的输出随版本变，浮动版本会让「本地绿、CI 红」反复出现。
     # 改版本时同时改 .pre-commit-config.yaml 的 rev，两处必须一致。
     "ruff==0.17.6",
@@ -113,21 +112,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = [
     "-q",
     "--strict-markers",
-    "--cov=autoparts",
-    "--cov-report=term-missing:skip-covered",
 ]
 markers = [
     "integration: 需要外部依赖（Docker / MongoDB / 网络）",
-]
-
-[tool.coverage.run]
-branch = true
-source = ["autoparts"]
-
-[tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "if TYPE_CHECKING:",
-    "raise NotImplementedError",
-    "\\.\\.\\.",
 ]

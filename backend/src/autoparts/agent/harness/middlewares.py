@@ -258,7 +258,7 @@ def _machine_of(state: Any) -> PhaseMachine:
     raw = state.get("phase") if isinstance(state, dict) else None
     try:
         phase = Phase(raw) if raw else None
-    except ValueError:  # pragma: no cover - 只可能是脏 state
+    except ValueError:  # 只可能是脏 state
         phase = None
     return PhaseMachine(phase=phase, history=[])
 

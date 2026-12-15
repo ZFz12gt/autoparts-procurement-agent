@@ -6,7 +6,7 @@
 ```bash
 cd backend
 ./.venv/Scripts/python.exe -m evals.memory.bench          # 六张表，0 次模型调用
-./.venv/Scripts/python.exe -m pytest tests/unit/agent/test_memory_layer.py -q   # 19 条单测
+./.venv/Scripts/python.exe -m pytest tests/unit/agent/test_memory_layer.py -q   # 10 条核心单测
 ./.venv/Scripts/python.exe -m evals.memory.dialogue --live   # 端到端 A/B，按 token 计费，默认不跑
 ```
 
@@ -22,7 +22,7 @@ cd backend
 | 延迟 | 3000 条：内存 p50 **6.0ms** / p95 12.5ms；真 Mongo p50 **31.5ms** / p95 43.7ms | 全量扫描够快，不需要向量索引 |
 | 注入预算 | 最坏情况 **1411 字 / 12 行**；语料从 3k 涨到 480k 字，注入只到 1417 字，硬顶 4000 | 记忆变多不会撑爆系统提示 |
 | 端到端（可选） | **默认不跑**（`--live`）：要真模型、按 token 计费、有方差。历史读数 83% vs 0%，断言改严后未重跑，不计入基线 | 默认套件是 0 次模型调用、0 费用 |
-| 回归保护 | 19 条单测 + `bench` 六张表 + 已提交 JSON 基线 | 改 keeper 不用靠肉眼判断有没有退化 |
+| 回归保护 | 10 条核心单测 + `bench` 六张表 + 已提交 JSON 基线 | 改 keeper 不用靠肉眼判断有没有退化 |
 
 ## 系统三层
 

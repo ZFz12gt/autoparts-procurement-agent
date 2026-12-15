@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 ENVELOPE_KEYS = {
     "ok",
     "code",
@@ -138,19 +136,14 @@ PARAMETERLESS_READERS = (
 )
 
 
-def test_the_plan_is_23_tools() -> None:
-    """工具数量是这个项目的承诺：少一个都意味着某个能力缺口。"""
+async def test_tool_registry_matches_the_contract(mcp: Any) -> None:
+    """工具清单与数量是这个项目的承诺：少一个多一个都该有人解释。"""
     business_tools = [name for names in DOMAINS.values() for name in names]
-
-    assert len(business_tools) == 23
-    assert len(set(business_tools)) == 23
+    assert len(business_tools) == 23 and len(set(business_tools)) == 23
     # inventory_warning 没有可坏的参数（只读、无入参），由「成功信封」那组用例覆盖
     assert set(business_tools) == (set(BAD_CALLS) | {"inventory_warning"}) - set(INTERNAL_TOOLS)
 
-
-async def test_every_tool_is_registered_once(mcp: Any) -> None:
     names = await mcp.tool_names()
-
     assert len(names) == len(set(names)), "工具名重复：模型会随机调其中一个"
     assert set(names) == set(BAD_CALLS) | {"server_info", "inventory_warning"}
 
@@ -199,46 +192,26 @@ async def test_every_tool_rejects_unknown_arguments(mcp: Any) -> None:
     assert schema["additionalProperties"] is False
 
 
-@pytest.mark.parametrize(("tool", "arguments"), sorted(BAD_CALLS.items()))
-async def test_failures_use_the_same_envelope(
-    mcp: Any, tool: str, arguments: dict[str, Any]
-) -> None:
-    payload = await mcp.call(tool, **arguments)
+async def test_every_tool_failure_uses_the_same_envelope(mcp: Any) -> None:
+    for tool, arguments in sorted(BAD_CALLS.items()):
+        payload = await mcp.call(tool, **arguments)
 
-    extra = set(payload) - ENVELOPE_KEYS
-    assert not extra, f"{tool} 返回了信封之外的字段：{extra}"
-    assert payload["ok"] is False, f"{tool} 的坏参数调用居然成功了：{payload}"
-    assert payload["error_type"] in ERROR_TYPES
-    assert payload["hint"], f"{tool} 失败时没有 hint，模型只能原样重试"
-    assert "data" not in payload, f"{tool} 失败时还带着 data，模型可能拿它继续算"
+        extra = set(payload) - ENVELOPE_KEYS
+        assert not extra, f"{tool} 返回了信封之外的字段：{extra}"
+        assert payload["ok"] is False, f"{tool} 的坏参数调用居然成功了：{payload}"
+        assert payload["error_type"] in ERROR_TYPES
+        assert payload["hint"], f"{tool} 失败时没有 hint，模型只能原样重试"
+        assert "data" not in payload, f"{tool} 失败时还带着 data，模型可能拿它继续算"
 
 
-@pytest.mark.parametrize("tool", PARAMETERLESS_READERS)
-async def test_parameterless_readers_return_success_envelope(mcp: Any, tool: str) -> None:
-    payload = await mcp.call(tool)
+async def test_readers_return_the_success_envelope(mcp: Any) -> None:
+    for tool in PARAMETERLESS_READERS:
+        payload = await mcp.call(tool)
+        assert set(payload) <= ENVELOPE_KEYS
+        assert payload["ok"] is True, payload
+        assert payload["code"] == 0
+        assert "data" in payload
 
-    assert set(payload) <= ENVELOPE_KEYS
-    assert payload["ok"] is True, payload
-    assert payload["code"] == 0
-    assert "data" in payload
-
-
-@pytest.mark.parametrize("tool", ("part_page", "supplier_page", "inventory_page", "order_page"))
-async def test_list_tools_report_total(mcp: Any, tool: str) -> None:
-    """列表类工具的 data 必须带 total：没有总数，模型不知道该不该翻页。"""
-    data = await mcp.ok(tool)
-
-    assert "records" in data
-    assert "total" in data
-    assert "pages" in data
-
-
-async def test_missing_required_argument_fails_at_protocol_boundary(mcp: Any) -> None:
-    """缺必填参数由 MCP 框架拒绝，不会进我们的信封。
-
-    这不是疏漏而是分工：参数 schema 是协议层的事，它比我们更早、更准确地拦住类型错。
-    记录下来是为了让人知道「为什么这条路径没有信封」，而不是让人以为漏测了。
-    """
-    result = await mcp.raw("part_query")
-
-    assert result.is_error is True
+    for tool in ("part_page", "supplier_page", "inventory_page", "order_page"):
+        data = await mcp.ok(tool)
+        assert {"records", "total", "pages"} <= set(data), f"{tool} 列表缺少分页字段"

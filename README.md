@@ -3,7 +3,7 @@
 用自然语言查零部件、看库存、下采购单。**写操作必须先过人**，关键字段缺失时先出表单要数据。
 
 MCP 工具层 + 四阶段 Harness + 人工审批（HITL）+ 前端流式渲染。
-四层架构由 `import-linter` 在 CI 里强制，160 个用例守着边界行为，清单见「测试与数据」。
+四层架构由 `import-linter` 在 CI 里强制，90 个核心用例守关键边界，清单见「测试与数据」。
 
 ## 谁在用，不用它会怎样
 
@@ -170,8 +170,8 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 
 | 门禁 | 现状 |
 | --- | --- |
-| 后端测试 | 9 个测试文件：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、审批预检、模型侧埋点、trace 汇总、业务评测 |
-| 前端测试 | SSE 解析、回合归约 |
+| 后端测试 | 10 个测试文件 / 61 条：工具契约、SSE 全链路、评审门、混合路由、调用上限回归、审批预检、模型侧埋点、trace 汇总、记忆层、业务评测 |
+| 前端测试 | 2 个文件 / 29 条：SSE 解析、回合归约 |
 | 分层契约 | 4 条 import-linter 契约，0 破坏 |
 
 ## 测试与数据
@@ -185,6 +185,7 @@ cd frontend && npm run check                 # tsc --noEmit + vitest
 | `tests/unit/agent/test_limits.py` | 长会话膨胀的两个回归，对应下面第一张数据表 |
 | `tests/unit/agent/test_approval_precheck.py` | 预检只在「能确定拒绝」时拦人，自己挂了就放行到审批 |
 | `tests/unit/agent/test_tracing.py` | 网关不回 usage 时不得静默归零；没吐 token 时首 token 是 `null` 不是 0 |
+| `tests/unit/agent/test_memory_layer.py` | 记忆合并/淘汰/降级与排序的回归 |
 | `tests/integration/test_business_eval.py` | 评测集自检，防「评测静默失效」 |
 | `frontend/src/lib/sse.test.ts` | 流式解析的断帧、粘包 |
 | `frontend/src/lib/turn.test.ts` | 回合状态机 |

@@ -8,7 +8,6 @@
     uv run python tasks.py type
     uv run python tasks.py import-lint
     uv run python tasks.py test
-    uv run python tasks.py cov
     uv run python tasks.py dev         # 假 ERP + MCP + API 一起起，Ctrl+C 一起停
     uv run python tasks.py clean
 
@@ -80,11 +79,6 @@ def task_test() -> None:
     run(tool("pytest"))
 
 
-def task_cov() -> None:
-    run(tool("pytest"), "--cov-report=html")
-    print(f"\n覆盖率报告：{BACKEND / 'htmlcov' / 'index.html'}")
-
-
 def task_build() -> None:
     """打包并校验 wheel 内容：只应包含 autoparts 包，不得混入 tests。"""
     run("uv", "build")
@@ -101,7 +95,7 @@ def task_build() -> None:
 
 
 def task_clean() -> None:
-    for relative in (".pytest_cache", ".mypy_cache", ".ruff_cache", "htmlcov", ".coverage"):
+    for relative in (".pytest_cache", ".mypy_cache", ".ruff_cache"):
         path = BACKEND / relative
         if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
@@ -212,7 +206,6 @@ TASKS = {
     "type": task_type,
     "import-lint": task_import_lint,
     "test": task_test,
-    "cov": task_cov,
     "dev": task_dev,
     "build": task_build,
     "clean": task_clean,

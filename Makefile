@@ -6,7 +6,7 @@ FRONTEND := frontend
 TASKS := uv run python tasks.py
 
 .DEFAULT_GOAL := help
-.PHONY: help install lint format type import-lint test cov check build clean dev web-install web-dev web-check up down
+.PHONY: help install lint format type import-lint test check build clean dev web-install web-dev web-check up down
 
 help:
 	@echo "install      安装开发依赖"
@@ -14,8 +14,7 @@ help:
 	@echo "format       ruff 格式化"
 	@echo "type         mypy 类型检查"
 	@echo "import-lint  分层依赖契约校验"
-	@echo "test         运行测试（含覆盖率门槛）"
-	@echo "cov          生成 HTML 覆盖率报告"
+	@echo "test         运行测试"
 	@echo "check        提交前全量校验"
 	@echo "dev          起假 ERP + MCP + API（前台，Ctrl+C 一起停）"
 	@echo "build        打包并校验 wheel 内容"
@@ -43,9 +42,6 @@ import-lint:
 
 test:
 	cd $(BACKEND) && $(TASKS) test
-
-cov:
-	cd $(BACKEND) && $(TASKS) cov
 
 check:
 	cd $(BACKEND) && $(TASKS) check

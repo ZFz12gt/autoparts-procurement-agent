@@ -59,7 +59,7 @@ class AppContext:
 
 def get_context(request: Request) -> AppContext:
     context = getattr(request.app.state, "context", None)
-    if not isinstance(context, AppContext):  # pragma: no cover - 只在 lifespan 未执行时
+    if not isinstance(context, AppContext):  # 只在 lifespan 未执行时
         raise InfrastructureError(
             "应用尚未初始化完成",
             hint="lifespan 没跑完就被请求了：确认启动日志里没有异常",

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:  # pragma: no cover - 只为类型检查，运行时不 import
+if TYPE_CHECKING:  # 只为类型检查，运行时不 import
     from ...settings import Settings
 
 __all__ = ["DEFAULT_MEMORY_CONFIG", "MemoryConfig"]

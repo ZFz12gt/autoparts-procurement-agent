@@ -223,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         serve(args.port, args.host)
-    except KeyboardInterrupt:  # pragma: no cover - 手动退出
+    except KeyboardInterrupt:  # 手动退出
         return 0
     return 0
 

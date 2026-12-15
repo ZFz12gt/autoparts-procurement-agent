@@ -165,7 +165,7 @@ class ReviewGate:
     async def _ask_model(
         self, question: str, answer: str, rubric: str, *, by: str = "model"
     ) -> ReviewOutcome:
-        if self._grader is None:  # pragma: no cover - 由 evaluate 保证
+        if self._grader is None:  # 由 evaluate 保证
             raise AssertionError("grader 未注入")
 
         prompt = GRADER_PROMPT.format(rubric=rubric, question=question, answer=answer)

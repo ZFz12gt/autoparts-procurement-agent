@@ -11,10 +11,6 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
-.coverage.*
-htmlcov/
-coverage.xml
 uv.lock.orig
 
 # ---- 运行产物 ----
